@@ -319,7 +319,7 @@ export class InputRouter {
   }
 
   /** Route pointer events on `canvas` to `ownerPid` (surface-local coordinates). */
-  bindCanvas(canvas: HTMLCanvasElement, ownerPid: number): void {
+  bindCanvas(canvas: HTMLCanvasElement, ownerPid: number, options: { touchScroll?: boolean } = {}): void {
     const local = (e: PointerEvent): { x: number; y: number } => {
       const r = canvas.getBoundingClientRect();
       return {
@@ -328,14 +328,26 @@ export class InputRouter {
       };
     };
     canvas.addEventListener("pointermove", (e) => {
+      // Welcome's touch body is a reading viewport. Turning a page on down
+      // would act before the browser can recognize a pan and cancel the pointer.
+      // Its explicit buttons send guest keys; mouse canvas input stays intact.
+      if (options.touchScroll && e.pointerType === "touch") return;
       const { x, y } = local(e);
       this.deliver(ownerPid, encode(EV_POINTER_MOVE, x, y, e.button, 0, modBits(e)));
     });
     canvas.addEventListener("pointerdown", (e) => {
+      // Welcome's touch body is a reading viewport. Turning a page on down
+      // would act before the browser can recognize a pan and cancel the pointer.
+      // Its explicit buttons send guest keys; mouse canvas input stays intact.
+      if (options.touchScroll && e.pointerType === "touch") return;
       const { x, y } = local(e);
       this.deliver(ownerPid, encode(EV_POINTER_DOWN, x, y, e.button, 0, modBits(e)));
     });
     canvas.addEventListener("pointerup", (e) => {
+      // Welcome's touch body is a reading viewport. Turning a page on down
+      // would act before the browser can recognize a pan and cancel the pointer.
+      // Its explicit buttons send guest keys; mouse canvas input stays intact.
+      if (options.touchScroll && e.pointerType === "touch") return;
       const { x, y } = local(e);
       this.deliver(ownerPid, encode(EV_POINTER_UP, x, y, e.button, 0, modBits(e)));
     });

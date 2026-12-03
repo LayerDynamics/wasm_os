@@ -275,7 +275,7 @@ impl Deck {
         let footer_y = H as i32 - 26;
         fb.fill_rect(0, footer_y, width, 26, FOOTER_BG);
         let hint = format!(
-            "Page {} / {}  ·  Previous / Next",
+            "Page {:>2} / {:<2} ·  Previous / Next",
             self.page + 1,
             self.pages()
         );

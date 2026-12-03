@@ -314,3 +314,13 @@ body[data-theme="light"] .wasmos-clock { color: #4a5160; }
   .wasmos-menu-popup { top: 43px; }
   .wasmos-menu-item { min-height: 44px; font-size: 14px; }
 }
+
+/* This is a live crop of the Rust guest's Page x/y footer, outside the scroll
+ * viewport. Preserve bitmap glyph edges while enlarging them for phone reading. */
+.wasmos-welcome-controls { align-items: center; }
+.wasmos-welcome-controls button { min-width: 0; padding: 0 8px; }
+.wasmos-welcome-progress { display: flex; flex: 0 0 112px; flex-direction: column; align-items: center; gap: 2px; color: #d6d9df; font: 12px/14px system-ui, sans-serif; }
+.wasmos-welcome-count { display: block; width: 112px; height: 16px; image-rendering: pixelated; }
+
+/* Reading gestures must scroll the Welcome body; paging has explicit controls. */
+.wasmos-welcome-viewport, .wasmos-welcome-canvas { touch-action: pan-y; }

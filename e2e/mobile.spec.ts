@@ -9,7 +9,7 @@ test("phone Welcome pages and terminal remain usable through rotation and a shor
   await page.waitForFunction(() => window.__wasmos?.term.log().includes("wasmos:"), null, { timeout: 30_000 });
   const welcome = page.locator(".wasmos-window").filter({ has: page.locator(".wasmos-title", { hasText: "Welcome" }) });
   await expect(welcome).toBeVisible({ timeout: 15_000 });
-  const canvas = welcome.locator("canvas");
+  const canvas = welcome.locator(".wasmos-welcome-canvas");
   const hash = () => canvas.evaluate((c: HTMLCanvasElement) => {
     const data = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
     let h = 2166136261;

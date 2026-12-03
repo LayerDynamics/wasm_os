@@ -284,9 +284,11 @@ export async function startDesktop(opts: StartOptions = {}): Promise<ReadyState>
 
   // Process-owned canvas surfaces (desktop compositor): a process calls win_surface → a canvas window
   // opens here (titled by the launching app) and its framebuffer is blitted on present.
+  // Preview the guest's own Page x/y footer, never infer pagination in the host.
+  const welcomeProgress = new Map<number, HTMLCanvasElement>();
   const surfaces = new SurfaceManager(
     compositor,
-    (canvas, pid) => inputRouter.bindCanvas(canvas, pid),
+    (canvas, pid) => inputRouter.bindCanvas(canvas, pid, { touchScroll: session.appForPid(pid) === "welcome" }),
     (pid, processName) => {
       const name = session.appForPid(pid);
       return (name && APP_LABELS[name]) || (processName && APP_LABELS[processName]) || `App (pid ${pid})`;
@@ -304,12 +306,26 @@ export async function startDesktop(opts: StartOptions = {}): Promise<ReadyState>
       const controls = document.createElement("nav");
       controls.className = "wasmos-welcome-controls";
       controls.setAttribute("aria-label", "Welcome pages");
+      const progress = document.createElement("canvas");
+      progress.className = "wasmos-welcome-count";
+      progress.width = 56;
+      progress.height = 8;
+      progress.setAttribute("aria-hidden", "true");
+      const progressLabel = document.createElement("span");
+      progressLabel.className = "wasmos-welcome-progress";
+      progressLabel.setAttribute("role", "img");
+      progressLabel.setAttribute("aria-label", "Current page and total, rendered by the live Welcome guide");
+      const pageLabel = document.createElement("span");
+      pageLabel.textContent = "Page";
+      progressLabel.append(pageLabel, progress);
+      welcomeProgress.set(pid, progress);
       for (const [label, key] of [["Previous", 0x102], ["Next", 0x103]] as const) {
         const button = document.createElement("button");
         button.type = "button";
         button.textContent = label;
         button.addEventListener("click", () => inputRouter.sendKey(pid, key));
         controls.appendChild(button);
+        if (key === 0x102) controls.appendChild(progressLabel);
       }
       win.content.appendChild(controls);
 
@@ -331,12 +347,24 @@ export async function startDesktop(opts: StartOptions = {}): Promise<ReadyState>
       }
       win.content.appendChild(links);
     },
-    (pid) => inputMetrics.markCanvasRendered(pid),
+    (pid, canvas) => {
+      inputMetrics.markCanvasRendered(pid);
+      const progress = welcomeProgress.get(pid);
+      if (!progress) return;
+      // Welcome's footer reserves two digits each for page/total after "Page ".
+      // Copy the actual7glyph numeric field at2×, not a host pagination model.
+      // This follows keyboard/canvas/resize updates from the same rendered frame.
+      const ctx = progress.getContext("2d");
+      ctx?.clearRect(0, 0, progress.width, progress.height);
+      ctx?.drawImage(canvas, 58, canvas.height - 17, progress.width, progress.height,
+        0, 0, progress.width, progress.height);
+    },
   );
   control.onSurface((info) => surfaces.onSurface(info));
   control.onPresent((id) => surfaces.onPresent(id));
 
   control.onExit((pid) => {
+    welcomeProgress.delete(pid);
     compositor.closeByOwner(pid);
     emulatorPids.delete(pid);
   });

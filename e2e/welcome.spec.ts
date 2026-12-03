@@ -31,7 +31,7 @@ async function ready(page: Page): Promise<void> {
 /** FNV-1a hash of the last desktop canvas (so we can tell slides apart). */
 function hashLastCanvas(page: Page): Promise<number> {
   return page.evaluate(() => {
-    const c = [...document.querySelectorAll("#desktop canvas")].pop() as HTMLCanvasElement;
+    const c = [...document.querySelectorAll(".wasmos-welcome-canvas")].pop() as HTMLCanvasElement;
     const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
     let h = 2166136261 >>> 0;
     for (let i = 0; i < d.length; i += 17) {
@@ -48,7 +48,7 @@ test("Welcome guide launches as a process, opens centered, and navigates slides"
   // Launch the Welcome app (the React client also auto-opens it on a first visit; here
   // we launch explicitly so the test is deterministic regardless of that gate).
   await page.evaluate(() => (window as unknown as Win).__wasmos.session.launch("welcome"));
-  const canvas = page.locator(".wasmos-window canvas").first();
+  const canvas = page.locator(".wasmos-welcome-canvas").first();
   await expect(canvas).toBeVisible({ timeout: 15_000 });
   await page.waitForTimeout(600);
 

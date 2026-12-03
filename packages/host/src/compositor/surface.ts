@@ -40,7 +40,7 @@ export class SurfaceManager {
     /** Add host controls to a process window after its canvas has been mounted. */
     private decorate: (win: Win, canvas: HTMLCanvasElement, ownerPid: number) => void = () => {},
     /** Called after the shared framebuffer has been copied to the visible canvas. */
-    private onBlit: (pid: number) => void = () => {},
+    private onBlit: (pid: number, canvas: HTMLCanvasElement) => void = () => {},
   ) {}
 
   /** A process created a surface: open its canvas window and bind the framebuffer. */
@@ -113,7 +113,7 @@ export class SurfaceManager {
         // RGBA bytes from the shared framebuffer → the canvas backing store.
         s.image.data.set(s.view);
         s.ctx.putImageData(s.image, 0, 0);
-        this.onBlit(s.ownerPid);
+        this.onBlit(s.ownerPid, s.canvas);
       }
     });
   }
