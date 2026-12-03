@@ -73,7 +73,7 @@ test("Welcome guide launches as a process, opens centered, and navigates slides"
   });
   expect(centered).toBeLessThan(40); // within 40px of the desktop's horizontal center
 
-  // Slide navigation: pressing → must change the rendered slide (distinct canvases).
+  // Slide navigation: pressing → must change the rendered slide (distinct rendered pages).
   await page.locator(".wasmos-window", { has: page.locator("canvas") }).first().locator(".wasmos-titlebar").click();
   const seen = new Set<number>();
   seen.add(await hashLastCanvas(page));
@@ -82,7 +82,7 @@ test("Welcome guide launches as a process, opens centered, and navigates slides"
     await page.waitForTimeout(250);
     seen.add(await hashLastCanvas(page));
   }
-  expect(seen.size).toBe(6); // six distinct slides reached via the arrow key
+  expect(seen.size).toBe(6); // six distinct pages reached via the arrow key
 
   // Going back works too: ← returns to a previously-seen render.
   await page.keyboard.press("ArrowLeft");

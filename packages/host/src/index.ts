@@ -37,7 +37,7 @@ const BIN = [
   "gfxspike", "filemanager", "paint", "editor", "sysmon", "lisp", "welcome", "spinner", "chandemo", "shmdemo", "sigdemo", "kill", "renice", "ps", "top", "fetch", "mount", "whoami", "touch", "nano",
 ];
 const GUESTS = "/packages/host/guests";
-const WELCOME_LINK_BAR_H = 32;
+const WELCOME_LINK_BAR_H = 96;
 const WELCOME_DISMISSED_PATH = "/home/.welcome-dismissed";
 
 /** Boot result + cold-load timing + the running shell/terminal session. */
@@ -297,6 +297,21 @@ export async function startDesktop(opts: StartOptions = {}): Promise<ReadyState>
       if (session.appForPid(pid) !== "welcome") return;
       win.content.classList.add("wasmos-content-welcome");
       canvas.classList.add("wasmos-welcome-canvas");
+      const viewport = canvas.parentElement!;
+      viewport.classList.add("wasmos-welcome-viewport");
+      const resize = new ResizeObserver(() => inputRouter.sendViewport(pid, viewport.clientWidth));
+      resize.observe(viewport);
+      const controls = document.createElement("nav");
+      controls.className = "wasmos-welcome-controls";
+      controls.setAttribute("aria-label", "Welcome pages");
+      for (const [label, key] of [["Previous", 0x102], ["Next", 0x103]] as const) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = label;
+        button.addEventListener("click", () => inputRouter.sendKey(pid, key));
+        controls.appendChild(button);
+      }
+      win.content.appendChild(controls);
 
       const links = document.createElement("nav");
       links.className = "wasmos-welcome-links";

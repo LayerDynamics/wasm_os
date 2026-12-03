@@ -52,6 +52,19 @@ export function attachTerminal(
   });
   term.open(element);
   term.focus();
+  // Measure xterm's actual rendered cells rather than shrinking its font. A
+  // resized phone window gets fewer columns and rows, preserving readable text.
+  const fit = () => {
+    const screen = element.querySelector<HTMLElement>(".xterm-screen");
+    if (!screen || !screen.clientWidth || !screen.clientHeight) return;
+    const cw = screen.clientWidth / term.cols;
+    const ch = screen.clientHeight / term.rows;
+    const cols = Math.max(10, Math.floor(element.clientWidth / cw));
+    const rows = Math.max(2, Math.floor(element.clientHeight / ch));
+    if (cols !== term.cols || rows !== term.rows) term.resize(cols, rows);
+  };
+  new ResizeObserver(fit).observe(element);
+  requestAnimationFrame(fit);
 
   const dec = new TextDecoder();
   const enc = new TextEncoder();

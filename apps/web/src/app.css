@@ -11,7 +11,7 @@ body,
 
 .wasmos-root {
   position: relative;
-  height: 100vh;
+  height: var(--wasmos-viewport-height, 100dvh);
   width: 100vw;
 }
 
@@ -95,4 +95,10 @@ body,
 }
 .wasmos-bootsplash-help b {
   color: #e6e0f6;
+}
+
+/* Once boot succeeds, phone users need the window controls more than the
+ * diagnostic timing badge. Loading and failure status remain visible. */
+@media (pointer: coarse), (max-width: 600px) {
+  .wasmos-status-ready { display: none; }
 }

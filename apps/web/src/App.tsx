@@ -18,6 +18,14 @@ export function App() {
   const [status, setStatus] = useState("booting the kernel…");
 
   useEffect(() => {
+    const viewport = window.visualViewport;
+    const resize = () => document.documentElement.style.setProperty("--wasmos-viewport-height", `${viewport?.height ?? window.innerHeight}px`);
+    resize();
+    viewport?.addEventListener("resize", resize);
+    return () => viewport?.removeEventListener("resize", resize);
+  }, []);
+
+  useEffect(() => {
     // Guard against React 18 StrictMode's double-invoke (we must boot exactly once).
     if (started.current) return;
     started.current = true;

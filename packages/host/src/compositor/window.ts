@@ -7,12 +7,11 @@
  * The window never decides z-order/focus itself — it asks the compositor via the
  * {@link WindowDelegate} so there is a single focus authority (FR-22).
  */
+import { fitWindow } from "./geometry.js";
 import type { SurfaceKind, WinState, WindowDelegate, WindowOptions } from "./types.js";
 
 const MIN_W = 160;
 const MIN_H = 96;
-const TITLEBAR_H = 28;
-const MENUBAR_H = 24;
 
 type ResizeDir = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
 
@@ -61,6 +60,7 @@ export class Win {
       b.className = `wasmos-winbtn wasmos-winbtn-${act}`;
       b.dataset.act = act;
       b.type = "button";
+      b.setAttribute("aria-label", act === "min" ? "Minimize window" : act === "max" ? "Maximize or restore window" : "Close window");
       b.textContent = act === "min" ? "–" : act === "max" ? "▢" : "✕";
       b.addEventListener("pointerdown", (e) => e.stopPropagation());
       b.addEventListener("click", (e) => {
@@ -155,7 +155,12 @@ export class Win {
     // Focus on any press; move on titlebar drag; maximize on titlebar dbl-click.
     root.addEventListener("pointerdown", () => this.delegate.requestFocus(this.id));
     titlebar.addEventListener("pointerdown", (e) => this.beginMove(e));
-    titlebar.addEventListener("dblclick", () => this.toggleMaximize());
+    titlebar.addEventListener("dblclick", (e) => {
+      // Rapid touch taps on a chrome button must not also trigger titlebar
+      // double-click maximize after the button already handled its click.
+      if ((e.target as Element).closest("button")) return;
+      this.toggleMaximize();
+    });
   }
 
   get title(): string {
@@ -193,7 +198,7 @@ export class Win {
 
   /** Content box size in CSS pixels (used by canvas surfaces in canvas surfaces). */
   contentSize(): { w: number; h: number } {
-    return { w: this.geom.w, h: this.geom.h - TITLEBAR_H - MENUBAR_H };
+    return { w: this.content.clientWidth, h: this.content.clientHeight };
   }
 
   private selectContent(): void {
@@ -219,8 +224,15 @@ export class Win {
   /** Restore a saved geometry (session restore). Clamped to the minimum window size. */
   setGeometry(g: { x: number; y: number; w: number; h: number }): void {
     this.geom = { x: g.x, y: g.y, w: Math.max(MIN_W, g.w), h: Math.max(MIN_H, g.h) };
-    this.applyGeom();
+    this.fitToWorkspace();
     this.delegate.onChanged(this.id);
+  }
+
+  /** Refit after mounting or a workspace/visual viewport resize. */
+  fitToWorkspace(): void {
+    const ws = this.workspace();
+    this.geom = this.state === "maximized" ? { x: 0, y: 0, ...ws } : fitWindow(this.geom, ws);
+    this.applyGeom();
   }
 
   // --- state transitions ---
@@ -235,6 +247,7 @@ export class Win {
     if (this.state === "minimized") {
       this.state = "normal";
       this.root.style.display = "";
+      this.fitToWorkspace();
     }
     this.delegate.onChanged(this.id);
   }
@@ -253,7 +266,7 @@ export class Win {
         this.geom = { x: 0, y: 0, w: parent.clientWidth, h: parent.clientHeight };
       }
     }
-    this.applyGeom();
+    this.fitToWorkspace();
     this.delegate.onChanged(this.id);
   }
 
@@ -290,8 +303,7 @@ export class Win {
       const nx = origX + (ev.clientX - startX);
       const ny = origY + (ev.clientY - startY);
       // Keep the titlebar reachable: clamp within the workspace.
-      this.geom.x = Math.max(-this.geom.w + 64, Math.min(nx, ws.w - 64));
-      this.geom.y = Math.max(0, Math.min(ny, ws.h - TITLEBAR_H));
+      this.geom = fitWindow({ ...this.geom, x: nx, y: ny }, ws);
       this.applyGeom();
     };
     // `lostpointercapture` is the universal end-of-drag signal: the browser
@@ -339,7 +351,7 @@ export class Win {
           y = 0;
         }
       }
-      this.geom = { x, y, w, h };
+      this.geom = fitWindow({ x, y, w, h }, this.workspace());
       this.applyGeom();
     };
     // See beginMove: lostpointercapture fires on pointerup/pointercancel and on

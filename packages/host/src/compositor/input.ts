@@ -14,6 +14,8 @@ export const EV_POINTER_DOWN = 2;
 export const EV_POINTER_UP = 3;
 export const EV_KEY_DOWN = 4;
 export const EV_KEY_UP = 5;
+/** Visible canvas width, in x; matches wasmos_sys::EV_VIEWPORT. */
+export const EV_VIEWPORT = 6;
 const INPUT_EVENT_SIZE = 12;
 
 /**
@@ -303,6 +305,17 @@ export class InputRouter {
     Promise.resolve(this.deliver(pid, encode(kind, 0, 0, 0, key, modBits(e))))
       .then((accepted) => this.metrics.deliveredByKernel(sample, accepted !== false))
       .catch(() => this.metrics.drop(sample));
+  }
+
+  /** Host controls still traverse the same capability-checked input channel. */
+  sendKey(ownerPid: number, key: number): void {
+    this.deliver(ownerPid, encode(EV_KEY_DOWN, 0, 0, 0, key, 0));
+    this.deliver(ownerPid, encode(EV_KEY_UP, 0, 0, 0, key, 0));
+  }
+
+  /** Welcome reflows inside its fixed framebuffer; other guests ignore kind 6. */
+  sendViewport(ownerPid: number, width: number): void {
+    this.deliver(ownerPid, encode(EV_VIEWPORT, Math.round(width), 0, 0, 0, 0));
   }
 
   /** Route pointer events on `canvas` to `ownerPid` (surface-local coordinates). */

@@ -33,6 +33,9 @@ export class Compositor {
 
   constructor(desktopEl: HTMLElement, taskbarEl: HTMLElement) {
     this.desktop = desktopEl;
+    new ResizeObserver(() => {
+      for (const win of this.wins.values()) win.fitToWorkspace();
+    }).observe(desktopEl);
     this.taskbar = new Taskbar(taskbarEl, {
       focus: (id) => this.focus(id),
       isActive: (id) => this.activeId === id,
@@ -66,6 +69,7 @@ export class Compositor {
     this.wins.set(id, win);
     this.zorder.push(id);
     this.desktop.appendChild(win.root);
+    win.fitToWorkspace();
     this.focus(id);
     this.onWindowOpened(win);
     this.onWindowsChanged();

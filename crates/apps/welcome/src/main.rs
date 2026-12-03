@@ -9,26 +9,20 @@
 
 use wasmgfx::{rgb, Color, Framebuffer, GLYPH_H, GLYPH_W};
 use wasmos_sys::{
-    win_present, win_read_input, win_surface, EV_KEY_DOWN, EV_POINTER_DOWN, KEY_END, KEY_ENTER,
-    KEY_HOME, KEY_LEFT, KEY_RIGHT,
+    win_present, win_read_input, win_surface, EV_KEY_DOWN, EV_POINTER_DOWN, EV_VIEWPORT, KEY_END,
+    KEY_ENTER, KEY_HOME, KEY_LEFT, KEY_RIGHT,
 };
 
 const W: u32 = 600;
 const H: u32 = 440;
-const TITLE_H: i32 = 22;
-const FOOTER_H: i32 = 26;
 const MARGIN: i32 = 18;
-const LINE_H: i32 = 13;
 
 const BG: Color = rgb(18, 20, 28);
 const TITLE_BG: Color = rgb(46, 34, 66);
 const TITLE_FG: Color = rgb(224, 214, 246);
 const HEADING: Color = rgb(150, 200, 255);
 const BODY: Color = rgb(214, 217, 223);
-const ACCENT: Color = rgb(126, 214, 142);
 const DIM: Color = rgb(140, 146, 158);
-const DOT_ON: Color = rgb(150, 200, 255);
-const DOT_OFF: Color = rgb(70, 76, 90);
 const FOOTER_BG: Color = rgb(24, 27, 36);
 
 /// One slide: a heading and its body lines (already sized to fit the window width).
@@ -139,85 +133,153 @@ const SLIDES: &[Slide] = &[
     },
 ];
 
-struct Deck {
-    slide: usize,
+// The backing surface stays fixed; the guest reflows into its visible CSS width.
+const BODY_TOP: i32 = 118;
+const BODY_LINE_H: i32 = 22;
+const LINES_PER_PAGE: usize = 13;
+
+fn wrap_lines(lines: &[&str], columns: usize) -> Vec<String> {
+    let mut output = Vec::new();
+    for line in lines {
+        if line.is_empty() {
+            output.push(String::new());
+            continue;
+        }
+        let mut current = String::new();
+        for word in line.split_whitespace() {
+            if !current.is_empty() && current.chars().count() + 1 + word.chars().count() > columns {
+                output.push(std::mem::take(&mut current));
+            }
+            if !current.is_empty() {
+                current.push(' ');
+            }
+            for ch in word.chars() {
+                if current.chars().count() == columns {
+                    output.push(std::mem::take(&mut current));
+                }
+                current.push(ch);
+            }
+        }
+        if !current.is_empty() {
+            output.push(current);
+        }
+    }
+    output
 }
 
+fn large_text(fb: &mut Framebuffer, x: i32, y: i32, text: &str, color: Color) {
+    let mut glyph = Framebuffer::new(GLYPH_W, GLYPH_H);
+    for (i, ch) in text.chars().enumerate() {
+        glyph.clear([0, 0, 0, 0]);
+        glyph.glyph(0, 0, ch, color);
+        for gy in 0..GLYPH_H {
+            for gx in 0..GLYPH_W {
+                let index = ((gy * GLYPH_W + gx) * 4) as usize;
+                if glyph.buf[index + 3] != 0 {
+                    fb.fill_rect(
+                        x + i as i32 * 16 + gx as i32 * 2,
+                        y + gy as i32 * 2,
+                        2,
+                        2,
+                        color,
+                    );
+                }
+            }
+        }
+    }
+}
+
+struct Deck {
+    slide: usize,
+    page: usize,
+    width: u32,
+}
 impl Deck {
+    fn lines(&self) -> Vec<String> {
+        wrap_lines(
+            SLIDES[self.slide].body,
+            ((self.width as i32 - MARGIN * 2) / 16).max(1) as usize,
+        )
+    }
+    fn pages(&self) -> usize {
+        self.lines().len().div_ceil(LINES_PER_PAGE).max(1)
+    }
     fn next(&mut self) {
-        if self.slide + 1 < SLIDES.len() {
+        if self.page + 1 < self.pages() {
+            self.page += 1;
+        } else if self.slide + 1 < SLIDES.len() {
             self.slide += 1;
+            self.page = 0;
         }
     }
     fn prev(&mut self) {
-        self.slide = self.slide.saturating_sub(1);
+        if self.page > 0 {
+            self.page -= 1;
+        } else if self.slide > 0 {
+            self.slide -= 1;
+            self.page = self.pages() - 1;
+        }
     }
-
-    /// Returns true if the view changed (so the caller re-presents).
     fn key(&mut self, code: u32) -> bool {
-        let before = self.slide;
+        let before = (self.slide, self.page);
         match code {
             KEY_LEFT => self.prev(),
-            KEY_RIGHT | KEY_ENTER | 0x20 => self.next(), // 0x20 = Space
-            KEY_HOME => self.slide = 0,
-            KEY_END => self.slide = SLIDES.len() - 1,
+            KEY_RIGHT | KEY_ENTER | 0x20 => self.next(),
+            KEY_HOME => {
+                self.slide = 0;
+                self.page = 0;
+            }
+            KEY_END => {
+                self.slide = SLIDES.len() - 1;
+                self.page = self.pages() - 1;
+            }
             _ => {}
         }
-        self.slide != before
+        (self.slide, self.page) != before
     }
-
-    /// Click the left half to go back, the right half to go forward.
     fn click(&mut self, x: i32) -> bool {
-        let before = self.slide;
-        if x < W as i32 / 2 {
-            self.prev();
+        self.key(if x < self.width as i32 / 2 {
+            KEY_LEFT
         } else {
-            self.next();
-        }
-        self.slide != before
+            KEY_RIGHT
+        })
     }
-
     fn draw(&self, fb: &mut Framebuffer) {
         fb.clear(BG);
-
-        // Title bar — a fixed brand (the per-slide heading carries the topic, so this
-        // does not repeat the slide-1 "Welcome to WASM_OS" heading).
-        fb.fill_rect(0, 0, W as i32, TITLE_H, TITLE_BG);
-        fb.text(MARGIN, 7, "WASM_OS  \u{2014}  a guided tour", TITLE_FG);
+        let width = self.width as i32;
+        fb.fill_rect(0, 0, width, 36, TITLE_BG);
+        large_text(fb, MARGIN, 10, "WASM_OS", TITLE_FG);
         let counter = format!("{} / {}", self.slide + 1, SLIDES.len());
-        let cx = W as i32 - MARGIN - counter.chars().count() as i32 * GLYPH_W as i32;
-        fb.text(cx, 7, &counter, TITLE_FG);
-
-        // Slide heading + an accent underline.
-        let s = &SLIDES[self.slide];
-        let top = TITLE_H + 16;
-        fb.text(MARGIN, top, s.heading, HEADING);
-        let underline_w = s.heading.chars().count() as i32 * GLYPH_W as i32;
-        fb.fill_rect(MARGIN, top + GLYPH_H as i32 + 3, underline_w, 2, ACCENT);
-
-        // Body lines.
-        let body_top = top + GLYPH_H as i32 + 16;
-        for (i, line) in s.body.iter().enumerate() {
-            fb.text(MARGIN, body_top + i as i32 * LINE_H, line, BODY);
+        fb.text(
+            width - MARGIN - counter.len() as i32 * 8,
+            14,
+            &counter,
+            TITLE_FG,
+        );
+        let heading = wrap_lines(
+            &[SLIDES[self.slide].heading],
+            ((width - MARGIN * 2) / 16).max(1) as usize,
+        );
+        for (i, line) in heading.iter().take(3).enumerate() {
+            large_text(fb, MARGIN, 48 + i as i32 * BODY_LINE_H, line, HEADING);
         }
-
-        // Footer: progress dots (centered) + navigation hint.
-        let footer_y = H as i32 - FOOTER_H;
-        fb.fill_rect(0, footer_y, W as i32, FOOTER_H, FOOTER_BG);
-        let dot_gap = 16;
-        let dots_w = (SLIDES.len() as i32 - 1) * dot_gap;
-        let dots_x = (W as i32 - dots_w) / 2;
-        let dot_y = footer_y + FOOTER_H / 2 - 3;
-        for i in 0..SLIDES.len() {
-            let color = if i == self.slide { DOT_ON } else { DOT_OFF };
-            fb.fill_rect(dots_x + i as i32 * dot_gap, dot_y, 6, 6, color);
+        let lines = self.lines();
+        for (i, line) in lines
+            .iter()
+            .skip(self.page * LINES_PER_PAGE)
+            .take(LINES_PER_PAGE)
+            .enumerate()
+        {
+            large_text(fb, MARGIN, BODY_TOP + i as i32 * BODY_LINE_H, line, BODY);
         }
-        let hint = if self.slide + 1 == SLIDES.len() {
-            "\u{2190} Back        Home: start"
-        } else {
-            "\u{2190} \u{2192}  or Space to continue"
-        };
-        fb.text(MARGIN, footer_y + 9, hint, DIM);
+        let footer_y = H as i32 - 26;
+        fb.fill_rect(0, footer_y, width, 26, FOOTER_BG);
+        let hint = format!(
+            "Page {} / {}  ·  Previous / Next",
+            self.page + 1,
+            self.pages()
+        );
+        fb.text(MARGIN, footer_y + 9, &hint, DIM);
     }
 }
 
@@ -227,14 +289,17 @@ fn main() {
         Err(_) => std::process::exit(1),
     };
     let mut fb = Framebuffer::new(W, H);
-    let mut deck = Deck { slide: 0 };
+    let mut deck = Deck {
+        slide: 0,
+        page: 0,
+        width: W,
+    };
     deck.draw(&mut fb);
     win_present(surface, fb.bytes());
-
     loop {
         let events = match win_read_input() {
             Ok(ev) => ev,
-            Err(_) => return, // no Input capability
+            Err(_) => return,
         };
         let mut changed = false;
         let mut received_key = false;
@@ -244,11 +309,54 @@ fn main() {
                 changed |= deck.key(ev.key);
             } else if ev.kind == EV_POINTER_DOWN {
                 changed |= deck.click(ev.x as i32);
+            } else if ev.kind == EV_VIEWPORT {
+                let width = u32::from(ev.x).clamp(160, W);
+                if width != deck.width {
+                    deck.width = width;
+                    deck.page = 0;
+                    changed = true;
+                }
             }
         }
         if changed || received_key {
             deck.draw(&mut fb);
             win_present(surface, fb.bytes());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn narrow_text_stays_inside_the_viewport_and_all_pages_are_reachable() {
+        let mut deck = Deck {
+            slide: 0,
+            page: 0,
+            width: 334,
+        };
+        for width in [160, 334, 358, 600] {
+            let columns = ((width - MARGIN * 2) / 16) as usize;
+            for slide in 0..SLIDES.len() {
+                let sample = Deck {
+                    slide,
+                    page: 0,
+                    width: width as u32,
+                };
+                assert!(sample
+                    .lines()
+                    .iter()
+                    .all(|line| line.chars().count() <= columns));
+            }
+        }
+        let mut steps = 0;
+        while (deck.slide, deck.page) != (SLIDES.len() - 1, deck.pages() - 1) {
+            deck.next();
+            steps += 1;
+            assert!(steps < 100);
+        }
+        assert!(steps > SLIDES.len());
+        deck.key(KEY_HOME);
+        assert_eq!((deck.slide, deck.page), (0, 0));
     }
 }

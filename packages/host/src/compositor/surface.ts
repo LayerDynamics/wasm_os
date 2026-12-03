@@ -56,7 +56,10 @@ export class SurfaceManager {
     const canvas = document.createElement("canvas");
     canvas.width = info.width;
     canvas.height = info.height;
-    win.content.appendChild(canvas);
+    const viewport = document.createElement("div");
+    viewport.className = "wasmos-surface-viewport";
+    viewport.appendChild(canvas);
+    win.content.appendChild(viewport);
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("2d canvas context unavailable");
     const image = ctx.createImageData(info.width, info.height);

@@ -244,6 +244,9 @@ pub const EV_POINTER_DOWN: u8 = 2;
 pub const EV_POINTER_UP: u8 = 3;
 pub const EV_KEY_DOWN: u8 = 4;
 pub const EV_KEY_UP: u8 = 5;
+/// Visible canvas viewport changed; `x` is the available width in CSS pixels.
+/// Guests may reflow inside their existing backing surface, without reallocating it.
+pub const EV_VIEWPORT: u8 = 6;
 
 /// Named-key codes in the `InputEvent::key` field. A printable key carries its
 /// actual character code (`key < 0x100`); these are the non-printable keys.
