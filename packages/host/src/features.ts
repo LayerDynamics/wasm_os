@@ -30,3 +30,22 @@ export function detectFeatures(): FeatureReport {
     tier,
   };
 }
+
+/** API presence is not access: WebKit/private contexts can expose OPFS while
+ * rejecting its root. Probe only that capability boundary, before selecting a
+ * backend. Namespace reads, corrupt data, and write failures remain real errors.
+ * Existing OPFS contents are never migrated, cleared, or overwritten here. */
+export async function probeFeatures(): Promise<FeatureReport> {
+  const features = detectFeatures();
+  if (!features.opfs) return features;
+  try {
+    await navigator.storage.getDirectory();
+    return features;
+  } catch (error) {
+    if (!(error instanceof DOMException) || ![
+      "UnknownError", "SecurityError", "NotAllowedError", "NotSupportedError",
+    ].includes(error.name)) throw error;
+    console.warn("[wasmos boot] OPFS cannot be opened; using persistent IndexedDB storage", error);
+    return { ...features, opfs: false };
+  }
+}

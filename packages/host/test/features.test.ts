@@ -1,5 +1,5 @@
-import { describe, it, expect, afterEach } from "vitest";
-import { detectFeatures, isCrossOriginIsolated } from "../src/features.js";
+import { describe, it, expect, afterEach, vi } from "vitest";
+import { detectFeatures, isCrossOriginIsolated, probeFeatures } from "../src/features.js";
 
 describe("detectFeatures", () => {
   it("reports a tier and never throws", () => {
@@ -37,5 +37,33 @@ describe("isCrossOriginIsolated", () => {
     Object.defineProperty(globalThis, "crossOriginIsolated", { value: true, configurable: true });
     delete (globalThis as { SharedArrayBuffer?: unknown }).SharedArrayBuffer;
     expect(isCrossOriginIsolated()).toBe(false);
+  });
+});
+
+
+describe("probeFeatures", () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+  it("keeps OPFS when its root is actually accessible", async () => {
+    const getDirectory = vi.fn().mockResolvedValue({});
+    vi.stubGlobal("navigator", { storage: { getDirectory } });
+    expect((await probeFeatures()).opfs).toBe(true);
+    expect(getDirectory).toHaveBeenCalledOnce();
+  });
+  it.each(["UnknownError", "SecurityError", "NotAllowedError", "NotSupportedError"])(
+    "selects the existing IndexedDB path when OPFS root rejects with %s", async name => {
+      vi.stubGlobal("navigator", { storage: { getDirectory: vi.fn().mockRejectedValue(new DOMException("OPFS unavailable", name)) } });
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      expect((await probeFeatures()).opfs).toBe(false);
+    },
+  );
+  it.each([new Error("programming error"), new DOMException("quota", "QuotaExceededError")])(
+    "does not hide unrelated failures", async error => {
+      vi.stubGlobal("navigator", { storage: { getDirectory: vi.fn().mockRejectedValue(error) } });
+      await expect(probeFeatures()).rejects.toBe(error);
+    },
+  );
+  it("does not call an absent OPFS API", async () => {
+    vi.stubGlobal("navigator", { storage: {} });
+    expect((await probeFeatures()).opfs).toBe(false);
   });
 });

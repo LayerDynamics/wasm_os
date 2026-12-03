@@ -1,5 +1,5 @@
 import type { FrameInfo, RenderFrame } from "./surface-frame.js";
-import { detectFeatures, type FeatureReport } from "./features.js";
+import { probeFeatures, type FeatureReport } from "./features.js";
 
 /** Cache-busting token for the stable-path build artifacts (workers + kernel ABI).
  * These live at fixed URLs whose bytes change every deploy; a `?v=` that we bump when
@@ -185,7 +185,7 @@ interface Pending {
 
 export async function boot(): Promise<BootResult> {
   const t0 = performance.now();
-  const features = detectFeatures();
+  const features = await probeFeatures();
 
   const worker = new Worker(KWORKER_URL, { type: "module" });
   let nextId = 1;

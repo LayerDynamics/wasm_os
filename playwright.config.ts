@@ -10,11 +10,12 @@ export default defineConfig({
   // fails all attempts. Locally, retries stay off so flakes surface loudly.
   retries: process.env.CI ? 2 : 0,
   use: { baseURL: "http://localhost:8080", ...devices["Desktop Chrome"] },
-  // Two lanes (E2E lane split): the "fast" suite is the kernel, process, shell, desktop, and IPC + light Linux guest integration checks that run in
+  // Browser lanes: the "fast" suite is the kernel, process, shell, desktop, and IPC + light Linux guest integration checks that run in
   // seconds; the "slow" suite boots a real Linux in the TinyEMU RISC-V emulator (multi-second,
   // multi-MB) — run separately so a slow boot can never flake the fast suite.
   projects: [
     { name: "fast", testIgnore: /emulator-.*\.spec\.ts/ },
+    { name: "mobile-webkit", testMatch: /(?:embedded-mobile|storage-fallback)\.spec\.ts/, use: { ...devices["iPhone 13"], browserName: "webkit" }, workers: 1 },
     { name: "slow", testMatch: /emulator-.*\.spec\.ts/, timeout: 120_000 },
   ],
   webServer: {

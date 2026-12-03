@@ -24,6 +24,7 @@
     "test:host": "vitest run",
     "test:e2e": "playwright test --project=fast",
     "verify": "npm run build && npm run binder:check && npm run build:guests && npm run lint && npm run typecheck && npm run typecheck:web && npm run build:web && npm run test:rust && npm run test:host && npm run test:e2e",
+    "test:e2e:webkit": "playwright test --project=mobile-webkit --workers=1",
     "test:e2e:slow": "playwright test --project=slow --workers=1",
     "dev:web": "npm run build && npm run build:guests && npm run bundle && npm -w @wasmos/web run dev",
     "build:web": "npm -w @wasmos/web run build",

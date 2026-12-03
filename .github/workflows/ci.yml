@@ -14,6 +14,8 @@ jobs:
           # Materialize the git-lfs binaries (vendored TinyEMU riscv64 core + the Linux
           # image under third_party/tinyemu + assets/linux) the Linux integration task needs.
           lfs: true
+      - name: Verify materialized VM assets
+        run: node tools/check-vm-assets.mjs
       - uses: dtolnay/rust-toolchain@stable
         with:
           # wasm32-unknown-unknown: the kernel component. wasm32-wasip1: guests.
@@ -48,7 +50,7 @@ jobs:
         with:
           node-version: "24"
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chromium webkit
       - name: Build kernel + regenerate Binder bindings from wit/
         # The Binder regenerates the component bindings and the following check
         # compares them with the tracked result before checking guest signatures.
@@ -79,6 +81,8 @@ jobs:
         run: npm run test:host
       - name: E2E fast lane (kernel, userland, desktop, IPC, and Linux smoke checks)
         run: npm run test:e2e
+      - name: Mobile cross-origin WebKit and storage checks
+        run: npm run test:e2e:webkit
       - name: E2E slow lane (full RISC-V Linux boot and lifecycle checks)
         # A separate lane (multi-second, multi-MB boots) so it can never flake the
         # fast suite. Reuses the webServer the fast lane built.
