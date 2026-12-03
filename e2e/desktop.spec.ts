@@ -79,17 +79,26 @@ test("maximize fills the workspace and toggles back", async ({ page }) => {
   expect(restored.width).toBeLessThan(deskBox.width - 4);
 });
 
-test("maximizing a canvas window keeps its native pixels and font size", async ({ page }) => {
+test("maximizing a canvas app reflows its central renderer in the same surface", async ({ page }) => {
   await ready(page);
   await page.locator(".wasmos-launcher").click();
   await page.locator(".wasmos-launch-item", { hasText: "Paint" }).click();
   const win = page.locator(".wasmos-window", { has: page.locator("canvas") });
   const canvas = win.locator("canvas");
-  await expect(canvas).toBeVisible();
-  const native = await canvas.evaluate((el) => ({ width: el.width, height: el.height }));
+  await expect(canvas).toHaveAttribute("data-os-renderer", "central");
+  const before = await canvas.evaluate(el => ({ surface: el.dataset.surfaceId, font: Number(el.dataset.fontPx) }));
   await win.locator('[data-act="max"]').click();
-  const rendered = await canvas.evaluate((el) => ({ width: el.clientWidth, height: el.clientHeight }));
-  expect(rendered).toEqual(native);
+  await expect.poll(() => canvas.evaluate(el => ({
+    backingWidth: el.width, backingHeight: el.height,
+    expectedWidth: Math.round(el.parentElement!.clientWidth * Math.min(2, devicePixelRatio)),
+    expectedHeight: Math.round(el.parentElement!.clientHeight * Math.min(2, devicePixelRatio)),
+  }))).toMatchObject(await canvas.evaluate(el => ({
+    backingWidth: Math.round(el.parentElement!.clientWidth * Math.min(2, devicePixelRatio)),
+    backingHeight: Math.round(el.parentElement!.clientHeight * Math.min(2, devicePixelRatio)),
+  })));
+  expect(await canvas.getAttribute("data-surface-id")).toBe(before.surface);
+  expect(await canvas.evaluate(el => Number(el.dataset.fontPx))).toBeGreaterThanOrEqual(before.font);
+  await expect(win.locator("canvas")).toHaveCount(1);
 });
 
 test("minimize hides the window but keeps its taskbar button; restore brings it back", async ({ page }) => {

@@ -49,6 +49,16 @@ function assertIsolationHeaders(r: Response): void {
 }
 
 describe("prod-server.mjs", () => {
+  it("serves the centralized OS font as an isolated font asset", async () => {
+    const r = await fetch(`${BASE}/assets/fonts/JetBrainsMono-Regular.ttf`);
+    expect(r.status).toBe(200);
+    expect(r.headers.get("content-type")).toBe("font/ttf");
+    assertIsolationHeaders(r);
+    const bytes = new Uint8Array(await r.arrayBuffer());
+    expect([...bytes.slice(0, 4)]).toEqual([0, 1, 0, 0]);
+    expect(bytes.length).toBeGreaterThan(100_000);
+  });
+
   it("serves /healthz for the platform healthcheck", async () => {
     const r = await fetch(`${BASE}/healthz`);
     expect(r.status).toBe(200);

@@ -15,6 +15,8 @@
  * verbatim — arrows, Ctrl-keys and all — so the program reads keys one at a
  * time and owns the screen.
  */
+import { OS_FONT_FAMILY, osFonts } from "../compositor/os-fonts.js";
+import { windowFontPx } from "../compositor/typography.js";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import type { AsyncKernelControl } from "../boot.js";
@@ -45,23 +47,40 @@ export function attachTerminal(
   const term = new Terminal({
     convertEol: true,
     cursorBlink: true,
-    fontSize: 14,
+    fontFamily: `"${OS_FONT_FAMILY}", monospace`,
+    fontSize: windowFontPx(element.clientWidth, element.clientHeight),
+    lineHeight: 1.4,
     scrollback: 2_000,
     cols: 80,
     rows: 24,
   });
   term.open(element);
   term.focus();
-  // Measure xterm's actual rendered cells rather than shrinking its font. A
-  // resized phone window gets fewer columns and rows, preserving readable text.
+  // Use the same per-window font policy and canonical metrics as GUI apps.
+  // Resizing changes presentation only; xterm retains its buffer and line state.
+  let fitFrame = 0;
   const fit = () => {
-    const screen = element.querySelector<HTMLElement>(".xterm-screen");
-    if (!screen || !screen.clientWidth || !screen.clientHeight) return;
-    const cw = screen.clientWidth / term.cols;
-    const ch = screen.clientHeight / term.rows;
-    const cols = Math.max(10, Math.floor(element.clientWidth / cw));
-    const rows = Math.max(2, Math.floor(element.clientHeight / ch));
-    if (cols !== term.cols || rows !== term.rows) term.resize(cols, rows);
+    cancelAnimationFrame(fitFrame);
+    const width = element.clientWidth, height = element.clientHeight;
+    if (!width || !height) return;
+    const fontPx = windowFontPx(width, height);
+    if (term.options.fontSize !== fontPx) term.options.fontSize = fontPx;
+    // xterm owns terminal cell rendering and rounds its line boxes separately.
+    // Wait for its font update before measuring; GUI font metrics alone cannot
+    // predict that terminal-specific rounding and would clip the last rows.
+    fitFrame = requestAnimationFrame(() => {
+      const screen = element.querySelector<HTMLElement>(".xterm-screen");
+      const canonical = osFonts.metrics(fontPx);
+      const cw = screen?.clientWidth ? screen.clientWidth / term.cols : canonical.advance;
+      const ch = screen?.clientHeight ? screen.clientHeight / term.rows : canonical.lineHeight;
+      const cols = Math.max(2, Math.floor(element.clientWidth / cw));
+      const rows = Math.max(1, Math.floor(element.clientHeight / ch));
+      if (cols !== term.cols || rows !== term.rows) term.resize(cols, rows);
+      element.dataset.osFontFamily = OS_FONT_FAMILY;
+      element.dataset.cssFontPx = String(fontPx);
+      element.dataset.columns = String(cols);
+      element.dataset.rows = String(rows);
+    });
   };
   new ResizeObserver(fit).observe(element);
   requestAnimationFrame(fit);

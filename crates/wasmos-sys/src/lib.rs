@@ -31,6 +31,8 @@ const WIN_SURFACE: u8 = 0x23;
 /// never reaches the kernel ring. The opcode is the marker the shim matches on.
 const WIN_PRESENT: u8 = 0x24;
 const WIN_READ_INPUT: u8 = 0x25;
+/// Host-only centralized display-list renderer.
+const WIN_RENDER: u8 = 0x2D;
 const TTY_SET_RAW: u8 = 0x26;
 const PROC_LIST: u8 = 0x30;
 const SET_PRIORITY: u8 = 0x31;
@@ -234,6 +236,32 @@ pub fn win_present(surface_id: u32, framebuffer: &[u8]) {
     let _ = call(&w.0);
 }
 
+/// A guest-authored sized frame. Dimensions resize the same owned surface;
+/// progress and font_px describe the actual presented guest content.
+pub struct FrameInfo {
+    pub width: u32,
+    pub height: u32,
+    pub current: u32,
+    pub total: u32,
+    pub font_px: u32,
+}
+pub fn win_present_sized(surface_id: u32, framebuffer: &[u8], info: &FrameInfo) {
+    let mut w = W::new();
+    w.u8(WIN_PRESENT); w.u32(surface_id);
+    w.u32(framebuffer.as_ptr() as usize as u32); w.u32(framebuffer.len() as u32);
+    w.u32(info.width); w.u32(info.height); w.u32(info.current); w.u32(info.total); w.u32(info.font_px);
+    let _ = call(&w.0);
+}
+
+/// Present a bounded WDR1 command list through the OS-owned renderer. The same
+/// surface/window is retained; page progress is authored by the actual guest.
+pub fn win_render(surface_id: u32, commands: &[u8], info: &FrameInfo) {
+    let mut w=W::new();w.u8(WIN_RENDER);w.u32(surface_id);
+    w.u32(commands.as_ptr() as usize as u32);w.u32(commands.len() as u32);
+    w.u32(info.width);w.u32(info.height);w.u32(info.current);w.u32(info.total);w.u32(info.font_px);
+    let _=call(&w.0);
+}
+
 /// Size of one brokered input record on the wire (must match the compositor's
 /// encoder and `crates/kernel` `INPUT_EVENT_SIZE`).
 pub const INPUT_EVENT_SIZE: usize = 12;
@@ -244,9 +272,12 @@ pub const EV_POINTER_DOWN: u8 = 2;
 pub const EV_POINTER_UP: u8 = 3;
 pub const EV_KEY_DOWN: u8 = 4;
 pub const EV_KEY_UP: u8 = 5;
-/// Visible canvas viewport changed; `x` is the available width in CSS pixels.
-/// Guests may reflow inside their existing backing surface, without reallocating it.
+/// Viewport changed: x/y are backing-pixel dimensions, key is font pixels,
+/// button is effective DPR×100. Legacy width-only events may leave other fields0.
 pub const EV_VIEWPORT: u8 = 6;
+/// Canonical OS metrics: button=role, x=advance×64, y=line-height×64,
+/// key=ascent×64, mods=actual role font pixels.
+pub const EV_FONT_METRICS: u8 = 7;
 
 /// Named-key codes in the `InputEvent::key` field. A printable key carries its
 /// actual character code (`key < 0x100`); these are the non-printable keys.

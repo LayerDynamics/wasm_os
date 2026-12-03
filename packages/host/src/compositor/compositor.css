@@ -1,3 +1,5 @@
+:root { --os-font-family: "WASM OS UI", monospace; --os-font-size: 14px; }
+
 /* Compositor / desktop styling (L3 / desktop compositor). */
 
 #desktop {
@@ -23,7 +25,7 @@
   padding: 0 6px;
   background: #0d0f13;
   border-top: 1px solid #2c313a;
-  font: 12px/1 system-ui, sans-serif;
+  font: var(--os-font-size)/1 var(--os-font-family);
   color: #d6d9df;
   box-sizing: border-box;
 }
@@ -61,7 +63,7 @@
   border-radius: 4px;
   padding: 7px 10px;
   cursor: pointer;
-  font: 13px/1 system-ui, sans-serif;
+  font: var(--os-font-size)/1 var(--os-font-family);
 }
 .wasmos-launch-item:hover { background: #2b6cb0; color: #fff; }
 
@@ -88,7 +90,7 @@
 /* --- settings (theme + wallpaper) --- */
 .wasmos-settings {
   background: #20242c; color: #d6d9df; border: 1px solid #2c313a; border-radius: 4px;
-  width: 26px; height: 22px; cursor: pointer; font: 13px/1 system-ui;
+  width: 26px; height: 22px; cursor: pointer; font: var(--os-font-size)/1 var(--os-font-family);
 }
 .wasmos-settings:hover { background: #2c3340; }
 .wasmos-settings-menu {
@@ -96,13 +98,13 @@
   background: #14171c; border: 1px solid #2c313a; border-radius: 6px;
   box-shadow: 0 -6px 24px rgba(0,0,0,0.5); padding: 8px; z-index: 100000;
 }
-.wasmos-settings-label { font: 11px/1 system-ui; color: #9aa3b2; margin: 2px 2px 6px; }
+.wasmos-settings-label { font: var(--os-font-size)/1 var(--os-font-family); color: #9aa3b2; margin: 2px 2px 6px; }
 .wasmos-wallpaper-row { display: flex; gap: 6px; margin-bottom: 8px; }
 .wasmos-wallpaper { width: 36px; height: 26px; border: 2px solid #2c313a; border-radius: 4px; cursor: pointer; }
 .wasmos-wallpaper:hover { border-color: #3b82f6; }
 .wasmos-theme-toggle {
   display: block; width: 100%; text-align: left; background: #20242c; color: #d6d9df;
-  border: 1px solid #2c313a; border-radius: 4px; padding: 7px 10px; cursor: pointer; font: 13px/1 system-ui;
+  border: 1px solid #2c313a; border-radius: 4px; padding: 7px 10px; cursor: pointer; font: var(--os-font-size)/1 var(--os-font-family);
 }
 .wasmos-theme-toggle:hover { background: #2b6cb0; color: #fff; }
 
@@ -143,7 +145,7 @@ body[data-theme="light"] .wasmos-clock { color: #4a5160; }
 
 .wasmos-title {
   flex: 1;
-  font: 12px/28px system-ui, sans-serif;
+  font: var(--os-font-size)/28px var(--os-font-family);
   color: #d6d9df;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -159,7 +161,7 @@ body[data-theme="light"] .wasmos-clock { color: #4a5160; }
   background: transparent;
   color: #aeb4bf;
   cursor: pointer;
-  font: 12px/1 system-ui, sans-serif;
+  font: var(--os-font-size)/1 var(--os-font-family);
 }
 .wasmos-winbtn:hover { background: #3a4150; color: #fff; }
 .wasmos-winbtn-close:hover { background: #c0392b; color: #fff; }
@@ -173,7 +175,7 @@ body[data-theme="light"] .wasmos-clock { color: #4a5160; }
   background: #181c24;
   border-bottom: 1px solid #303746;
   color: #c8ccd4;
-  font: 12px/24px system-ui, sans-serif;
+  font: var(--os-font-size)/24px var(--os-font-family);
   user-select: none;
 }
 .wasmos-menu-group { position: relative; }
@@ -210,7 +212,7 @@ body[data-theme="light"] .wasmos-clock { color: #4a5160; }
   color: #d6d9df;
   text-align: left;
   cursor: pointer;
-  font: 12px/1.2 system-ui, sans-serif;
+  font: var(--os-font-size)/1.2 var(--os-font-family);
 }
 .wasmos-menu-item:hover,
 .wasmos-menu-item:focus-visible { background: #2b6cb0; color: #fff; outline: none; }
@@ -224,7 +226,7 @@ body[data-theme="light"] .wasmos-clock { color: #4a5160; }
   border: 1px solid #3b82f6;
   border-radius: 4px;
   color: #d6d9df;
-  font: 12px/1.35 system-ui, sans-serif;
+  font: var(--os-font-size)/1.35 var(--os-font-family);
   z-index: 2;
 }
 
@@ -266,7 +268,7 @@ body[data-theme="light"] .wasmos-clock { color: #4a5160; }
   gap: 18px;
   background: #181c25;
   border-top: 1px solid #303746;
-  font: 12px/1 system-ui, sans-serif;
+  font: var(--os-font-size)/1 var(--os-font-family);
 }
 .wasmos-welcome-links a { color: #96c8ff; text-decoration: none; }
 .wasmos-welcome-links a:hover,
@@ -294,9 +296,9 @@ body[data-theme="light"] .wasmos-clock { color: #4a5160; }
 .wasmos-content-welcome { overflow: hidden; }
 .wasmos-welcome-viewport { flex: 1 1 auto; min-height: 0; height: auto; overflow-x: hidden; }
 .wasmos-welcome-controls { display: flex; flex: 0 0 48px; gap: 8px; padding: 2px 8px; box-sizing: border-box; background: #181c25; }
-.wasmos-welcome-controls button { flex: 1; min-height: 44px; border: 1px solid #46536a; border-radius: 4px; background: #283041; color: #fff; font: 14px system-ui; cursor: pointer; }
+.wasmos-welcome-controls button { flex: 1; min-height: 44px; border: 1px solid #46536a; border-radius: 4px; background: #283041; color: #fff; font: var(--os-font-size) var(--os-font-family); cursor: pointer; }
 .wasmos-welcome-controls button:focus-visible { outline: 2px solid #96c8ff; outline-offset: -3px; }
-.wasmos-welcome-links { flex-basis: 48px; height: 48px; gap: 12px; font-size: 12px; }
+.wasmos-welcome-links { flex-basis: 48px; height: 48px; gap: 12px; font-size: var(--os-font-size); }
 .wasmos-welcome-links a { display: inline-flex; align-items: center; min-height: 44px; }
 @media (pointer: coarse), (max-width: 600px) {
   #desktop { bottom: 48px; }
@@ -308,19 +310,22 @@ body[data-theme="light"] .wasmos-clock { color: #4a5160; }
   .wasmos-launcher-menu, .wasmos-settings-menu { bottom: 50px; max-height: calc(100dvh - 64px); overflow: auto; }
   .wasmos-launch-item, .wasmos-theme-toggle { min-height: 44px; }
   .wasmos-titlebar { height: 44px; flex-basis: 44px; }
-  .wasmos-winbtn { width: 44px; height: 44px; font-size: 16px; }
+  .wasmos-winbtn { width: 44px; height: 44px; font-size: var(--os-font-size); }
   .wasmos-menubar { height: 44px; flex-basis: 44px; }
-  .wasmos-menu-trigger { height: 44px; min-width: 44px; font-size: 14px; }
+  .wasmos-menu-trigger { height: 44px; min-width: 44px; font-size: var(--os-font-size); }
   .wasmos-menu-popup { top: 43px; }
-  .wasmos-menu-item { min-height: 44px; font-size: 14px; }
+  .wasmos-menu-item { min-height: 44px; font-size: var(--os-font-size); }
 }
 
-/* This is a live crop of the Rust guest's Page x/y footer, outside the scroll
- * viewport. Preserve bitmap glyph edges while enlarging them for phone reading. */
+/* Guest-authored page state stays visible beside the navigation controls. */
 .wasmos-welcome-controls { align-items: center; }
 .wasmos-welcome-controls button { min-width: 0; padding: 0 8px; }
-.wasmos-welcome-progress { display: flex; flex: 0 0 112px; flex-direction: column; align-items: center; gap: 2px; color: #d6d9df; font: 12px/14px system-ui, sans-serif; }
+.wasmos-welcome-progress { display: flex; flex: 0 0 112px; flex-direction: column; align-items: center; gap: 2px; color: #d6d9df; font: var(--os-font-size)/1.4 var(--os-font-family); }
 .wasmos-welcome-count { display: block; width: 112px; height: 16px; image-rendering: pixelated; }
 
 /* Reading gestures must scroll the Welcome body; paging has explicit controls. */
 .wasmos-welcome-viewport, .wasmos-welcome-canvas { touch-action: pan-y; }
+
+/* Central display lists draw at the actual backing resolution; browser scaling
+ * must preserve antialiased font edges. Legacy pixel surfaces retain pixelated. */
+canvas[data-os-renderer="central"] { image-rendering: auto; }

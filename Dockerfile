@@ -82,6 +82,7 @@ COPY --from=build /app/packages/host/guests ./packages/host/guests
 COPY --from=build /app/apps/web/dist ./apps/web/dist
 # Source configs/docs/wit the runtime serves verbatim.
 COPY wit ./wit
+COPY assets/fonts ./assets/fonts
 COPY assets/linux/wasmos-riscv64.cfg assets/linux/image-manifest.json assets/linux/README.md ./assets/linux/
 COPY third_party/tinyemu/lib.js third_party/tinyemu/README.md ./third_party/tinyemu/
 # The MIT emulator core (emu stage) + the riscv64 guest image (image stage).

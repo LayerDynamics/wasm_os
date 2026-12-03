@@ -7,23 +7,20 @@
 //! Navigation: ← / → (or Space / Enter) step slides; Home / End jump to first / last;
 //! clicking the left or right half of the window goes back / forward.
 
-use wasmgfx::{rgb, Color, Framebuffer, GLYPH_H, GLYPH_W};
+use wasmgfx::{rgb, Color, DisplayList, FontMetrics, FontRole, Typography};
 use wasmos_sys::{
-    win_present, win_read_input, win_surface, EV_KEY_DOWN, EV_POINTER_DOWN, EV_VIEWPORT, KEY_END,
-    KEY_ENTER, KEY_HOME, KEY_LEFT, KEY_RIGHT,
+    win_read_input, win_render, win_surface, FrameInfo, EV_FONT_METRICS, EV_KEY_DOWN,
+    EV_POINTER_DOWN, EV_VIEWPORT, KEY_END, KEY_ENTER, KEY_HOME, KEY_LEFT, KEY_RIGHT,
 };
 
 const W: u32 = 600;
 const H: u32 = 440;
-const MARGIN: i32 = 18;
 
 const BG: Color = rgb(18, 20, 28);
 const TITLE_BG: Color = rgb(46, 34, 66);
 const TITLE_FG: Color = rgb(224, 214, 246);
 const HEADING: Color = rgb(150, 200, 255);
 const BODY: Color = rgb(214, 217, 223);
-const DIM: Color = rgb(140, 146, 158);
-const FOOTER_BG: Color = rgb(24, 27, 36);
 
 /// One slide: a heading and its body lines (already sized to fit the window width).
 struct Slide {
@@ -133,230 +130,277 @@ const SLIDES: &[Slide] = &[
     },
 ];
 
-// The backing surface stays fixed; the guest reflows into its visible CSS width.
-const BODY_TOP: i32 = 118;
-const BODY_LINE_H: i32 = 22;
-const LINES_PER_PAGE: usize = 13;
-
-fn wrap_lines(lines: &[&str], columns: usize) -> Vec<String> {
-    let mut output = Vec::new();
-    for line in lines {
-        if line.is_empty() {
-            output.push(String::new());
-            continue;
-        }
-        let mut current = String::new();
-        for word in line.split_whitespace() {
-            if !current.is_empty() && current.chars().count() + 1 + word.chars().count() > columns {
-                output.push(std::mem::take(&mut current));
-            }
-            if !current.is_empty() {
-                current.push(' ');
-            }
-            for ch in word.chars() {
-                if current.chars().count() == columns {
-                    output.push(std::mem::take(&mut current));
-                }
-                current.push(ch);
-            }
-        }
-        if !current.is_empty() {
-            output.push(current);
-        }
-    }
-    output
-}
-
-fn large_text(fb: &mut Framebuffer, x: i32, y: i32, text: &str, color: Color) {
-    let mut glyph = Framebuffer::new(GLYPH_W, GLYPH_H);
-    for (i, ch) in text.chars().enumerate() {
-        glyph.clear([0, 0, 0, 0]);
-        glyph.glyph(0, 0, ch, color);
-        for gy in 0..GLYPH_H {
-            for gx in 0..GLYPH_W {
-                let index = ((gy * GLYPH_W + gx) * 4) as usize;
-                if glyph.buf[index + 3] != 0 {
-                    fb.fill_rect(
-                        x + i as i32 * 16 + gx as i32 * 2,
-                        y + gy as i32 * 2,
-                        2,
-                        2,
-                        color,
-                    );
-                }
-            }
-        }
-    }
-}
-
+/// Guest owns application state/layout; the OS owns fonts, metrics and drawing.
 struct Deck {
     slide: usize,
     page: usize,
     width: u32,
+    height: u32,
+    font_px: u32,
+}
+struct Layout {
+    margin: u32,
+    header: u32,
+    body_top: u32,
+    line: u32,
+    lines_per_page: usize,
 }
 impl Deck {
-    fn lines(&self) -> Vec<String> {
-        wrap_lines(
-            SLIDES[self.slide].body,
-            ((self.width as i32 - MARGIN * 2) / 16).max(1) as usize,
+    fn layout(&self, typography: &Typography) -> Layout {
+        let body = typography.metrics(FontRole::Body);
+        let heading = typography.metrics(FontRole::Heading);
+        let margin = (body.font_px * 9 / 10).max(8);
+        let heading_lines = typography.wrap(
+            &[SLIDES[self.slide].heading],
+            self.width.saturating_sub(margin * 2),
+            FontRole::Heading,
+        );
+        let mut header = body.line_height + margin;
+        let mut body_top =
+            header + margin + heading_lines.len() as u32 * heading.line_height + margin;
+        if self.height < body_top + body.line_height * 2 + margin {
+            // The OS titlebar still names the app. Reserve a short keyboard
+            // viewport for readable content instead of a duplicate guest header.
+            header = 0;
+            body_top = margin / 2;
+        }
+        let lines_per_page = (self.height.saturating_sub(body_top + margin / 2)
+            / body.line_height.max(1))
+        .max(1) as usize;
+        Layout {
+            margin,
+            header,
+            body_top,
+            line: body.line_height,
+            lines_per_page,
+        }
+    }
+    fn lines(&self, typography: &Typography) -> Vec<String> {
+        // Source prose was manually split for the old fixed framebuffer. Rejoin
+        // each paragraph before wrapping with the canonical OS font advance.
+        let mut paragraphs = Vec::new();
+        let mut paragraph = String::new();
+        for line in SLIDES[self.slide].body {
+            if line.is_empty() || line.starts_with("  ") {
+                if !paragraph.is_empty() {
+                    paragraphs.push(std::mem::take(&mut paragraph));
+                }
+                paragraphs.push((*line).to_string());
+            } else {
+                if !paragraph.is_empty() {
+                    paragraph.push(' ');
+                }
+                paragraph.push_str(line);
+            }
+        }
+        if !paragraph.is_empty() {
+            paragraphs.push(paragraph);
+        }
+        let refs: Vec<&str> = paragraphs.iter().map(String::as_str).collect();
+        typography.wrap(
+            &refs,
+            self.width
+                .saturating_sub(self.layout(typography).margin * 2),
+            FontRole::Body,
         )
     }
-    fn pages(&self) -> usize {
-        self.lines().len().div_ceil(LINES_PER_PAGE).max(1)
+    fn pages(&self, typography: &Typography) -> usize {
+        self.lines(typography)
+            .len()
+            .div_ceil(self.layout(typography).lines_per_page)
+            .max(1)
     }
-    fn next(&mut self) {
-        if self.page + 1 < self.pages() {
-            self.page += 1;
-        } else if self.slide + 1 < SLIDES.len() {
-            self.slide += 1;
-            self.page = 0;
-        }
-    }
-    fn prev(&mut self) {
-        if self.page > 0 {
-            self.page -= 1;
-        } else if self.slide > 0 {
-            self.slide -= 1;
-            self.page = self.pages() - 1;
-        }
-    }
-    fn key(&mut self, code: u32) -> bool {
+    fn key(&mut self, code: u32, typography: &Typography) -> bool {
         let before = (self.slide, self.page);
         match code {
-            KEY_LEFT => self.prev(),
-            KEY_RIGHT | KEY_ENTER | 0x20 => self.next(),
+            KEY_LEFT => {
+                if self.page > 0 {
+                    self.page -= 1;
+                } else if self.slide > 0 {
+                    self.slide -= 1;
+                    self.page = self.pages(typography) - 1;
+                }
+            }
+            KEY_RIGHT | KEY_ENTER | 0x20 => {
+                if self.page + 1 < self.pages(typography) {
+                    self.page += 1;
+                } else if self.slide + 1 < SLIDES.len() {
+                    self.slide += 1;
+                    self.page = 0;
+                }
+            }
             KEY_HOME => {
                 self.slide = 0;
                 self.page = 0;
             }
             KEY_END => {
                 self.slide = SLIDES.len() - 1;
-                self.page = self.pages() - 1;
+                self.page = self.pages(typography) - 1;
             }
             _ => {}
         }
-        (self.slide, self.page) != before
+        before != (self.slide, self.page)
     }
-    fn click(&mut self, x: i32) -> bool {
-        self.key(if x < self.width as i32 / 2 {
-            KEY_LEFT
-        } else {
-            KEY_RIGHT
-        })
-    }
-    fn draw(&self, fb: &mut Framebuffer) {
-        fb.clear(BG);
-        let width = self.width as i32;
-        fb.fill_rect(0, 0, width, 36, TITLE_BG);
-        large_text(fb, MARGIN, 10, "WASM_OS", TITLE_FG);
-        let counter = format!("{} / {}", self.slide + 1, SLIDES.len());
-        fb.text(
-            width - MARGIN - counter.len() as i32 * 8,
-            14,
-            &counter,
-            TITLE_FG,
-        );
-        let heading = wrap_lines(
-            &[SLIDES[self.slide].heading],
-            ((width - MARGIN * 2) / 16).max(1) as usize,
-        );
-        for (i, line) in heading.iter().take(3).enumerate() {
-            large_text(fb, MARGIN, 48 + i as i32 * BODY_LINE_H, line, HEADING);
+    fn draw(&self, typography: &Typography) -> DisplayList {
+        let layout = self.layout(typography);
+        let margin = layout.margin as i32;
+        let mut list = DisplayList::new();
+        list.clear(BG);
+        if layout.header > 0 {
+            list.fill_rect(0, 0, self.width as i32, layout.header as i32, TITLE_BG);
+            list.text(margin, margin / 2, "WASM_OS", FontRole::Body, TITLE_FG);
+            let heading = typography.wrap(
+                &[SLIDES[self.slide].heading],
+                self.width.saturating_sub(layout.margin * 2),
+                FontRole::Heading,
+            );
+            for (i, line) in heading.iter().enumerate() {
+                list.text(
+                    margin,
+                    (layout.header + layout.margin + i as u32 * typography.heading.line_height)
+                        as i32,
+                    line,
+                    FontRole::Heading,
+                    HEADING,
+                );
+            }
         }
-        let lines = self.lines();
-        for (i, line) in lines
+        for (i, line) in self
+            .lines(typography)
             .iter()
-            .skip(self.page * LINES_PER_PAGE)
-            .take(LINES_PER_PAGE)
+            .skip(self.page * layout.lines_per_page)
+            .take(layout.lines_per_page)
             .enumerate()
         {
-            large_text(fb, MARGIN, BODY_TOP + i as i32 * BODY_LINE_H, line, BODY);
+            list.text(
+                margin,
+                (layout.body_top + i as u32 * layout.line) as i32,
+                line,
+                FontRole::Body,
+                BODY,
+            );
         }
-        let footer_y = H as i32 - 26;
-        fb.fill_rect(0, footer_y, width, 26, FOOTER_BG);
-        let hint = format!(
-            "Page {:>2} / {:<2} ·  Previous / Next",
-            self.page + 1,
-            self.pages()
+        list
+    }
+    fn present(&self, surface: u32, typography: &Typography) {
+        let list = self.draw(typography);
+        win_render(
+            surface,
+            list.bytes(),
+            &FrameInfo {
+                width: self.width,
+                height: self.height,
+                current: (self.page + 1) as u32,
+                total: self.pages(typography) as u32,
+                font_px: self.font_px,
+            },
         );
-        fb.text(MARGIN, footer_y + 9, &hint, DIM);
     }
 }
-
 fn main() {
     let surface = match win_surface(W, H) {
         Ok(id) => id,
         Err(_) => std::process::exit(1),
     };
-    let mut fb = Framebuffer::new(W, H);
     let mut deck = Deck {
         slide: 0,
         page: 0,
         width: W,
+        height: H,
+        font_px: 14,
     };
-    deck.draw(&mut fb);
-    win_present(surface, fb.bytes());
+    let (mut body, mut heading) = (None, None);
     loop {
         let events = match win_read_input() {
-            Ok(ev) => ev,
+            Ok(events) => events,
             Err(_) => return,
         };
         let mut changed = false;
-        let mut received_key = false;
-        for ev in &events {
-            if ev.kind == EV_KEY_DOWN {
-                received_key = true;
-                changed |= deck.key(ev.key);
-            } else if ev.kind == EV_POINTER_DOWN {
-                changed |= deck.click(ev.x as i32);
-            } else if ev.kind == EV_VIEWPORT {
-                let width = u32::from(ev.x).clamp(160, W);
-                if width != deck.width {
-                    deck.width = width;
-                    deck.page = 0;
-                    changed = true;
+        for ev in events {
+            if ev.kind == EV_FONT_METRICS {
+                let metrics = FontMetrics::from_wire(ev.mods, ev.x, ev.y, ev.key);
+                if ev.button == 0 {
+                    body = Some(metrics);
+                } else if ev.button == 1 {
+                    heading = Some(metrics);
+                }
+                changed = true;
+            } else if ev.kind == EV_VIEWPORT && ev.y > 0 && ev.key > 0 {
+                deck.width = (ev.x as u32).clamp(1, 4096);
+                deck.height = (ev.y as u32).clamp(1, 4096);
+                deck.font_px = ev.key;
+                changed = true;
+            } else if let (Some(body), Some(heading)) = (body, heading) {
+                let typography = Typography { body, heading };
+                if ev.kind == EV_KEY_DOWN {
+                    deck.key(ev.key, &typography);
+                    changed = true; // acknowledge every delivered named key with a present
+                } else if ev.kind == EV_POINTER_DOWN {
+                    changed |= deck.key(
+                        if (ev.x as u32) < deck.width / 2 {
+                            KEY_LEFT
+                        } else {
+                            KEY_RIGHT
+                        },
+                        &typography,
+                    );
                 }
             }
         }
-        if changed || received_key {
-            deck.draw(&mut fb);
-            win_present(surface, fb.bytes());
+        if let (Some(body), Some(heading)) = (body, heading) {
+            if changed && body.font_px == deck.font_px {
+                let typography = Typography { body, heading };
+                deck.page = deck.page.min(deck.pages(&typography) - 1);
+                deck.present(surface, &typography);
+            }
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn typography(font_px: u32) -> Typography {
+        let body = FontMetrics {
+            font_px,
+            advance: font_px as f32 * 0.6,
+            line_height: (font_px as f32 * 1.4).ceil() as u32,
+            ascent: font_px as f32,
+        };
+        Typography {
+            body,
+            heading: FontMetrics {
+                font_px: font_px * 5 / 4,
+                advance: body.advance * 1.25,
+                line_height: body.line_height * 5 / 4,
+                ascent: body.ascent * 1.25,
+            },
+        }
+    }
     #[test]
-    fn narrow_text_stays_inside_the_viewport_and_all_pages_are_reachable() {
+    fn os_metrics_reflow_prose_and_control_real_pagination() {
+        let narrow = typography(13);
+        let wide = typography(16);
         let mut deck = Deck {
             slide: 0,
             page: 0,
-            width: 334,
+            width: 360,
+            height: 400,
+            font_px: 13,
         };
-        for width in [160, 334, 358, 600] {
-            let columns = ((width - MARGIN * 2) / 16) as usize;
-            for slide in 0..SLIDES.len() {
-                let sample = Deck {
-                    slide,
-                    page: 0,
-                    width: width as u32,
-                };
-                assert!(sample
-                    .lines()
-                    .iter()
-                    .all(|line| line.chars().count() <= columns));
+        let lines = deck.lines(&narrow).len();
+        deck.width = 900;
+        deck.height = 600;
+        deck.font_px = 16;
+        assert!(deck.lines(&wide).len() < lines);
+        for _ in 0..200 {
+            if !deck.key(KEY_RIGHT, &wide) {
+                break;
             }
         }
-        let mut steps = 0;
-        while (deck.slide, deck.page) != (SLIDES.len() - 1, deck.pages() - 1) {
-            deck.next();
-            steps += 1;
-            assert!(steps < 100);
-        }
-        assert!(steps > SLIDES.len());
-        deck.key(KEY_HOME);
+        assert_eq!(deck.slide, SLIDES.len() - 1);
+        assert_eq!(deck.page, deck.pages(&wide) - 1);
+        deck.key(KEY_HOME, &wide);
         assert_eq!((deck.slide, deck.page), (0, 0));
+        assert_eq!(&deck.draw(&wide).bytes()[..4], b"WDR1");
     }
 }

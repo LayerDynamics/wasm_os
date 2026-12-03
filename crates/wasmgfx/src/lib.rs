@@ -7,6 +7,10 @@
 //! and unit-tests on the host as well as `wasm32-wasip1`.
 
 mod font;
+mod typography;
+pub use typography::{FontMetrics, FontRole, Typography};
+mod display_list;
+pub use display_list::DisplayList;
 
 /// An RGBA colour (the framebuffer's native pixel).
 pub type Color = [u8; 4];

@@ -7,17 +7,15 @@
 //! associated apps" path; `.txt` files open in the editor when it is present.
 
 use std::time::{Duration, Instant};
-use wasmgfx::{rgb, Color, Framebuffer, GLYPH_H, GLYPH_W};
+use wasmgfx::{rgb, Color, DisplayList, FontMetrics, FontRole, Typography};
 use wasmobj::wasi::load_object;
 use wasmos_sys::{
-    spawn, win_present, win_read_input, win_surface, Stdio, EV_KEY_DOWN, EV_POINTER_DOWN,
-    EV_POINTER_MOVE, KEY_BACKSPACE, KEY_DOWN, KEY_ENTER, KEY_UP,
+    spawn, win_read_input, win_render, win_surface, FrameInfo, Stdio, EV_FONT_METRICS, EV_KEY_DOWN,
+    EV_POINTER_DOWN, EV_POINTER_MOVE, EV_VIEWPORT, KEY_BACKSPACE, KEY_DOWN, KEY_ENTER, KEY_UP,
 };
 
 const W: u32 = 460;
 const H: u32 = 340;
-const HEADER_H: i32 = 22;
-const ROW_H: i32 = 14;
 const DUPLICATE_ACTIVATION_GUARD: Duration = Duration::from_millis(350);
 
 const BG: Color = rgb(24, 27, 34);
@@ -30,9 +28,6 @@ const FILE_ICON: Color = rgb(120, 200, 210);
 // Header navigation affordances (FR-24 usability): an explicit "↑ Up" button and a
 // clickable breadcrumb path, so ascending out of a folder is obvious — not just the
 // "../" row or the (undiscoverable) Backspace key.
-const UP_X0: i32 = 4;
-const UP_X1: i32 = 44; // "↑ Up" button hit region [UP_X0, UP_X1)
-const CRUMB_X0: i32 = 50; // breadcrumb starts here
 const SEP_FG: Color = rgb(120, 126, 138);
 const CRUMB_FG: Color = rgb(150, 200, 235); // ancestor crumbs look link-like (clickable)
 
@@ -72,6 +67,7 @@ struct Crumb {
     x1: i32,
     label: String,
     path: String,
+    y: i32,
 }
 
 /// Lay out the breadcrumb for `cwd` into clickable segments. The layout is fully
@@ -79,31 +75,87 @@ struct Crumb {
 /// handler (hit-testing) agree on every segment's pixel range. For example,
 /// `/home/docs` renders as `/ > home > docs`, where `/`, `home`, and `docs` are
 /// clickable and navigate to `/`, `/home`, and `/home/docs` respectively.
-fn crumbs_for(cwd: &str) -> Vec<Crumb> {
-    let gw = GLYPH_W as i32;
-    let sep_w = 3 * gw; // " > " between crumbs
-    let mut out = vec![Crumb {
-        x0: CRUMB_X0,
-        x1: CRUMB_X0 + gw, // "/" is one glyph
-        label: "/".to_string(),
-        path: "/".to_string(),
-    }];
-    let mut x = CRUMB_X0 + gw;
-    let mut cum = String::new();
-    for comp in cwd.split('/').filter(|s| !s.is_empty()) {
-        x += sep_w;
-        cum.push('/');
-        cum.push_str(comp);
-        let w = gw * comp.chars().count() as i32;
-        out.push(Crumb {
-            x0: x,
-            x1: x + w,
-            label: comp.to_string(),
-            path: cum.clone(),
-        });
-        x += w;
+struct Layout {
+    width: i32,
+    height: i32,
+    margin: i32,
+    line: i32,
+    row: i32,
+    header: i32,
+    up_width: i32,
+    advance: f32,
+}
+impl Layout {
+    fn new(width: u32, height: u32, font: FontMetrics, dpr: f32, cwd: &str) -> Self {
+        let margin = (font.font_px / 2).max(2) as i32;
+        let line = font.line_height.max(1) as i32;
+        let row = (line + margin * 2).max((44.0 * dpr).round() as i32);
+        let up_width = (font.advance * 4.0).ceil() as i32 + margin * 2;
+        let mut layout = Self {
+            width: width as i32,
+            height: height as i32,
+            margin,
+            line,
+            row,
+            header: row,
+            up_width,
+            advance: font.advance.max(1.0),
+        };
+        if let Some(crumb) = crumbs_for(cwd, &layout).last() {
+            layout.header = row.max(crumb.y + line + margin);
+        }
+        layout
     }
-    out
+    fn visible(&self) -> usize {
+        ((self.height - self.header).max(self.row) / self.row).max(1) as usize
+    }
+    fn row_at(&self, y: i32, scroll: usize) -> Option<usize> {
+        (y >= self.header && y < self.height)
+            .then(|| scroll + ((y - self.header) / self.row) as usize)
+    }
+}
+fn crumbs_for(cwd: &str, layout: &Layout) -> Vec<Crumb> {
+    let mut pieces = vec![("/".to_string(), "/".to_string())];
+    let mut path = String::new();
+    for piece in cwd.split('/').filter(|p| !p.is_empty()) {
+        path.push('/');
+        path.push_str(piece);
+        pieces.push((piece.to_string(), path.clone()));
+    }
+    let mut x = layout.up_width + layout.margin * 2;
+    let mut y = layout.margin;
+    let mut output = Vec::new();
+    for (label, path) in pieces {
+        let natural = (label.chars().count() as f32 * layout.advance).ceil() as i32;
+        if x + natural > layout.width - layout.margin && !output.is_empty() {
+            x = layout.margin;
+            y += layout.line + layout.margin;
+        }
+        let columns = (((layout.width - layout.margin - x).max(1) as f32) / layout.advance)
+            .floor()
+            .max(1.0) as usize;
+        let shown = if label.chars().count() > columns {
+            format!(
+                "{}…",
+                label
+                    .chars()
+                    .take(columns.saturating_sub(1))
+                    .collect::<String>()
+            )
+        } else {
+            label
+        };
+        let width = (shown.chars().count() as f32 * layout.advance).ceil() as i32;
+        output.push(Crumb {
+            x0: x,
+            x1: x + width,
+            y,
+            label: shown,
+            path,
+        });
+        x += width + (layout.advance * 2.0).ceil() as i32;
+    }
+    output
 }
 
 impl State {
@@ -165,14 +217,17 @@ impl State {
 
     /// Handle a click in the header bar at pixel `x`: the "↑ Up" button ascends one
     /// level; a breadcrumb segment jumps straight to that ancestor.
-    fn activate_header(&mut self, x: i32) {
-        if self.cwd != "/" && (UP_X0..UP_X1).contains(&x) {
+    fn activate_header(&mut self, x: i32, y: i32, layout: &Layout) {
+        if self.cwd != "/"
+            && (layout.margin..layout.up_width + layout.margin).contains(&x)
+            && y < layout.row
+        {
             self.cwd = parent_of(&self.cwd);
             self.relist();
             return;
         }
-        for c in crumbs_for(&self.cwd) {
-            if (c.x0..c.x1).contains(&x) {
+        for c in crumbs_for(&self.cwd, layout) {
+            if (c.x0..c.x1).contains(&x) && (c.y..c.y + layout.line).contains(&y) {
                 if c.path != self.cwd {
                     self.cwd = c.path;
                     self.relist();
@@ -247,95 +302,129 @@ fn launch(path: &str) {
     }
 }
 
-fn draw(fb: &mut Framebuffer, st: &State) {
-    fb.clear(BG);
-    fb.fill_rect(0, 0, W as i32, HEADER_H, HEADER_BG);
-
-    // "↑ Up" button — dimmed and inert at the root, where there is nowhere to go up to.
-    let at_root = st.cwd == "/";
-    let up_bg = if at_root {
-        rgb(34, 40, 54)
-    } else {
-        rgb(60, 72, 96)
-    };
-    fb.fill_rect(UP_X0, 2, UP_X1 - UP_X0, HEADER_H - 4, up_bg);
-    let up_fg = if at_root { rgb(96, 102, 116) } else { FG };
-    fb.text(UP_X0 + 4, 7, "\u{2191} Up", up_fg);
-
-    // Clickable breadcrumb path. The current (last) crumb is plain; ancestors are
-    // tinted to read as links.
-    let crumbs = crumbs_for(&st.cwd);
+fn draw(st: &State, layout: &Layout, font: FontMetrics) -> DisplayList {
+    let mut list = DisplayList::new();
+    list.clear(BG);
+    list.fill_rect(0, 0, layout.width, layout.header, HEADER_BG);
+    let up_fg = if st.cwd == "/" { rgb(96, 102, 116) } else { FG };
+    list.fill_rect(
+        layout.margin,
+        0,
+        layout.up_width,
+        layout.row,
+        rgb(60, 72, 96),
+    );
+    list.text(
+        layout.margin * 2,
+        layout.margin,
+        "↑ Up",
+        FontRole::Body,
+        up_fg,
+    );
+    let crumbs = crumbs_for(&st.cwd, layout);
     for (i, c) in crumbs.iter().enumerate() {
-        if i > 0 {
-            fb.text(c.x0 - 3 * GLYPH_W as i32, 7, " > ", SEP_FG);
+        list.text(
+            c.x0,
+            c.y,
+            &c.label,
+            FontRole::Body,
+            if i + 1 == crumbs.len() { FG } else { CRUMB_FG },
+        );
+        if i + 1 < crumbs.len() && crumbs[i + 1].y == c.y {
+            list.text(c.x1, c.y, " ›", FontRole::Body, SEP_FG);
         }
-        let fg = if i + 1 == crumbs.len() { FG } else { CRUMB_FG };
-        fb.text(c.x0, 7, &c.label, fg);
     }
-
-    let visible = ((H as i32 - HEADER_H) / ROW_H) as usize;
-    let has_dotdot = st.cwd != "/";
-    for screen in 0..visible {
+    for screen in 0..layout.visible() {
         let idx = st.scroll + screen;
         if idx >= st.rows() {
             break;
         }
-        let y = HEADER_H + screen as i32 * ROW_H;
+        let y = layout.header + screen as i32 * layout.row;
         if idx == st.selected {
-            fb.fill_rect(0, y, W as i32, ROW_H, SEL_BG);
+            list.fill_rect(0, y, layout.width, layout.row, SEL_BG);
         }
-        // The synthetic up-dir row is spelled out so it reads as a control, not two
-        // mysterious dots; real entries keep a trailing "/" on directories.
-        let (icon, text) = if has_dotdot && idx == 0 {
+        let (icon, text) = if st.cwd != "/" && idx == 0 {
             (DIR_ICON, ".. (up one level)".to_string())
         } else {
-            let e = &st.entries[idx - if has_dotdot { 1 } else { 0 }];
-            let suffix = if e.is_dir { "/" } else { "" };
+            let entry = &st.entries[idx - usize::from(st.cwd != "/")];
             (
-                if e.is_dir { DIR_ICON } else { FILE_ICON },
-                format!("{}{}", e.name, suffix),
+                if entry.is_dir { DIR_ICON } else { FILE_ICON },
+                format!("{}{}", entry.name, if entry.is_dir { "/" } else { "" }),
             )
         };
-        fb.fill_rect(5, y + 3, GLYPH_W as i32, GLYPH_H as i32, icon);
-        fb.text(5 + GLYPH_W as i32 + 4, y + 3, &text, FG);
+        let x = layout.margin + font.font_px as i32 + layout.margin;
+        let columns = (((layout.width - x - layout.margin).max(1) as f32) / layout.advance)
+            .floor()
+            .max(1.0) as usize;
+        let shown = if text.chars().count() > columns {
+            format!(
+                "{}…",
+                text.chars()
+                    .take(columns.saturating_sub(1))
+                    .collect::<String>()
+            )
+        } else {
+            text
+        };
+        list.fill_rect(
+            layout.margin,
+            y + layout.margin,
+            font.font_px as i32,
+            font.font_px as i32,
+            icon,
+        );
+        list.text(x, y + layout.margin, &shown, FontRole::Body, FG);
     }
+    list
 }
-
 fn main() {
     let surface = match win_surface(W, H) {
         Ok(id) => id,
         Err(_) => std::process::exit(1),
     };
-    let mut fb = Framebuffer::new(W, H);
     let mut st = State {
-        cwd: "/".to_string(),
+        cwd: "/".into(),
         entries: Vec::new(),
         selected: 0,
         scroll: 0,
         last_launch: None,
     };
     st.relist();
-    draw(&mut fb, &st);
-    win_present(surface, fb.bytes());
-
-    let visible = ((H as i32 - HEADER_H) / ROW_H) as usize;
+    let (mut width, mut height, mut font_px, mut dpr) = (W, H, 14, 1.0);
+    let (mut body, mut heading) = (None, None);
     loop {
         let events = match win_read_input() {
-            Ok(ev) => ev,
-            Err(_) => return, // no Input capability (should not happen for the FM)
+            Ok(events) => events,
+            Err(_) => return,
         };
         for ev in &events {
+            if ev.kind == EV_FONT_METRICS {
+                let metrics = FontMetrics::from_wire(ev.mods, ev.x, ev.y, ev.key);
+                if ev.button == 0 {
+                    body = Some(metrics);
+                } else if ev.button == 1 {
+                    heading = Some(metrics);
+                }
+                continue;
+            }
+            if ev.kind == EV_VIEWPORT && ev.y > 0 && ev.key > 0 {
+                width = (ev.x as u32).clamp(1, 4096);
+                height = (ev.y as u32).clamp(1, 4096);
+                font_px = ev.key;
+                dpr = (ev.button as f32 / 100.0).max(1.0);
+                continue;
+            }
+            let Some(font) = body else {
+                continue;
+            };
+            let layout = Layout::new(width, height, font, dpr, &st.cwd);
             match ev.kind {
                 EV_POINTER_MOVE | EV_POINTER_DOWN => {
-                    let x = ev.x as i32;
-                    let y = ev.y as i32;
-                    if y < HEADER_H {
-                        // Header bar: the "↑ Up" button and breadcrumb act on click only.
+                    if (ev.y as i32) < layout.header {
                         if ev.kind == EV_POINTER_DOWN {
-                            st.activate_header(x);
+                            st.activate_header(ev.x as i32, ev.y as i32, &layout);
                         }
-                    } else {
-                        let row = st.scroll + ((y - HEADER_H) / ROW_H) as usize;
+                    } else if let Some(row) = layout.row_at(ev.y as i32, st.scroll) {
                         if row < st.rows() {
                             st.selected = row;
                             if ev.kind == EV_POINTER_DOWN {
@@ -357,14 +446,30 @@ fn main() {
                 _ => {}
             }
         }
-        // Keep the selection visible.
-        if st.selected < st.scroll {
-            st.scroll = st.selected;
-        } else if st.selected >= st.scroll + visible {
-            st.scroll = st.selected + 1 - visible;
+        if let (Some(body), Some(heading)) = (body, heading) {
+            if body.font_px != font_px {
+                continue;
+            }
+            let typography = Typography { body, heading };
+            let layout = Layout::new(width, height, typography.body, dpr, &st.cwd);
+            if st.selected < st.scroll {
+                st.scroll = st.selected;
+            } else if st.selected >= st.scroll + layout.visible() {
+                st.scroll = st.selected + 1 - layout.visible();
+            }
+            let list = draw(&st, &layout, body);
+            win_render(
+                surface,
+                list.bytes(),
+                &FrameInfo {
+                    width,
+                    height,
+                    current: st.selected as u32 + 1,
+                    total: st.rows() as u32,
+                    font_px,
+                },
+            );
         }
-        draw(&mut fb, &st);
-        win_present(surface, fb.bytes());
     }
 }
 
@@ -372,6 +477,25 @@ fn main() {
 mod tests {
     use super::*;
 
+    #[test]
+    fn measured_crumbs_and_rows_share_hit_geometry_after_resize() {
+        let font = FontMetrics {
+            font_px: 26,
+            advance: 15.6,
+            line_height: 37,
+            ascent: 26.0,
+        };
+        for width in [360, 780, 1800] {
+            let layout = Layout::new(width, 600, font, 2.0, "/home/documents/long-directory");
+            assert!(layout.row >= 88);
+            assert!(layout.visible() >= 1);
+            for crumb in crumbs_for("/home/documents/long-directory", &layout) {
+                assert!(crumb.x1 <= layout.width);
+                assert!(crumb.y + layout.line <= layout.header);
+            }
+            assert_eq!(layout.row_at(layout.header + layout.row / 2, 2), Some(2));
+        }
+    }
     #[test]
     fn text_and_data_open_in_editor_not_executed() {
         assert_eq!(

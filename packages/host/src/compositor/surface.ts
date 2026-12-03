@@ -7,6 +7,9 @@
  * to the `<canvas>` on the next animation frame (coalesced, so a flood of presents
  * costs at most one blit per frame). Pixels never traverse the kernel ring.
  */
+import { OSRenderer } from "./os-renderer.js";
+import { osFonts } from "./os-fonts.js";
+import type { FrameInfo, RenderFrame } from "../surface-frame.js";
 import type { Compositor } from "./compositor.js";
 import type { Win } from "./window.js";
 import type { SurfaceInfo } from "../boot.js";
@@ -19,6 +22,7 @@ interface ManagedSurface {
   image: ImageData;
   view: Uint8Array;
   dirty: boolean;
+  frame?: FrameInfo;
 }
 
 export class SurfaceManager {
@@ -26,6 +30,7 @@ export class SurfaceManager {
   /** surface_id -> the window id, so a window close can drop the surface. */
   private byWindow = new Map<number, number>();
   private rafScheduled = false;
+  private renderer = new OSRenderer(osFonts);
 
   constructor(
     private compositor: Compositor,
@@ -40,11 +45,21 @@ export class SurfaceManager {
     /** Add host controls to a process window after its canvas has been mounted. */
     private decorate: (win: Win, canvas: HTMLCanvasElement, ownerPid: number) => void = () => {},
     /** Called after the shared framebuffer has been copied to the visible canvas. */
-    private onBlit: (pid: number, canvas: HTMLCanvasElement) => void = () => {},
+    private onBlit: (pid: number, canvas: HTMLCanvasElement, frame?: FrameInfo) => void = () => {},
   ) {}
 
   /** A process created a surface: open its canvas window and bind the framebuffer. */
   onSurface(info: SurfaceInfo): void {
+    const existing = this.surfaces.get(info.surfaceId);
+    if (existing) {
+      if (existing.ownerPid !== info.pid) return;
+      existing.canvas.width = info.width;
+      existing.canvas.height = info.height;
+      existing.image = existing.ctx.createImageData(info.width, info.height);
+      existing.view = new Uint8Array(info.sab);
+      existing.dirty = false;
+      return;
+    }
     const win = this.compositor.open({
       title: this.titleFor(info.pid, info.name),
       width: info.width + 2,
@@ -78,11 +93,32 @@ export class SurfaceManager {
     this.bindInput(canvas, info.pid);
   }
 
+  onRender(surfaceId:number,frame:RenderFrame):void {
+    const surface=this.surfaces.get(surfaceId);if(!surface)return;
+    const stats=this.renderer.render(surface.ctx,frame.width,frame.height,frame.fontPx!,frame.commands);
+    surface.dirty=false;
+    surface.canvas.style.width="100%";surface.canvas.style.height="100%";surface.canvas.style.imageRendering="auto";
+    surface.canvas.dataset.surfaceId=String(surfaceId);
+    surface.canvas.dataset.fontPx=String(stats.fontPx);
+    surface.canvas.dataset.renderer="os";surface.canvas.dataset.fontFamily=stats.fontFamily;
+    surface.canvas.dataset.textCommands=String(stats.textCommands);
+    surface.canvas.dataset.fontLoadCount=String(osFonts.loadCount);
+    this.onBlit(surface.ownerPid,surface.canvas,frame);
+  }
+
   /** A process published a frame: schedule a blit. */
-  onPresent(surfaceId: number): void {
+  onPresent(surfaceId: number, frame?: FrameInfo): void {
     const s = this.surfaces.get(surfaceId);
     if (!s) return;
+    s.frame = frame;
     s.dirty = true;
+    if (frame?.fontPx) {
+      s.canvas.style.width = "100%";
+      s.canvas.style.height = "100%";
+      s.canvas.style.imageRendering = "auto";
+      s.canvas.dataset.fontPx = String(frame.fontPx);
+      s.canvas.dataset.surfaceId = String(surfaceId);
+    }
     this.scheduleBlit();
   }
 
@@ -113,7 +149,7 @@ export class SurfaceManager {
         // RGBA bytes from the shared framebuffer → the canvas backing store.
         s.image.data.set(s.view);
         s.ctx.putImageData(s.image, 0, 0);
-        this.onBlit(s.ownerPid, s.canvas);
+        this.onBlit(s.ownerPid, s.canvas, s.frame);
       }
     });
   }

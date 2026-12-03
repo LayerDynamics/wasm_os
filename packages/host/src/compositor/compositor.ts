@@ -8,6 +8,7 @@
  * in through the same API.
  */
 import "./compositor.css";
+import { windowFontPx } from "./typography.js";
 import { Win } from "./window.js";
 import { Taskbar } from "./taskbar.js";
 import type { WindowDelegate, WindowOptions } from "./types.js";
@@ -34,6 +35,9 @@ export class Compositor {
   constructor(desktopEl: HTMLElement, taskbarEl: HTMLElement) {
     this.desktop = desktopEl;
     new ResizeObserver(() => {
+      const font = `${windowFontPx(desktopEl.clientWidth, desktopEl.clientHeight)}px`;
+      desktopEl.style.setProperty("--os-font-size", font);
+      taskbarEl.style.setProperty("--os-font-size", font);
       for (const win of this.wins.values()) win.fitToWorkspace();
     }).observe(desktopEl);
     this.taskbar = new Taskbar(taskbarEl, {
@@ -123,6 +127,7 @@ export class Compositor {
   close(id: number): void {
     const win = this.wins.get(id);
     if (!win) return;
+    win.dispose();
     win.root.remove();
     this.wins.delete(id);
     this.zorder = this.zorder.filter((z) => z !== id);

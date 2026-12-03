@@ -9,23 +9,15 @@
 //! every input event, so interacting shows current state. Action results are shown
 //! in the header, and init (pid 1) is protected — the monitor refuses to signal it.
 
-use wasmgfx::{rgb, Color, Framebuffer, GLYPH_H, GLYPH_W};
+use wasmgfx::{rgb, Color, DisplayList, FontMetrics, FontRole};
 use wasmos_sys::{
-    kill, proc_list, set_priority, win_present, win_read_input, win_surface, ProcInfo, ProcState,
-    EV_KEY_DOWN, EV_POINTER_DOWN, EV_POINTER_MOVE, KEY_DOWN, KEY_UP, SIGKILL, SIGTERM,
+    kill, proc_list, set_priority, win_read_input, win_render, win_surface, FrameInfo, ProcInfo,
+    ProcState, EV_FONT_METRICS, EV_KEY_DOWN, EV_POINTER_DOWN, EV_POINTER_MOVE, EV_VIEWPORT,
+    KEY_DOWN, KEY_UP, SIGKILL, SIGTERM,
 };
 
 const W: u32 = 520;
 const H: u32 = 360;
-const HEADER_H: i32 = 48;
-const ROW_H: i32 = 14;
-const ACTION_Y: i32 = 17;
-const ACTION_H: i32 = 13;
-const KILL_X: i32 = 6;
-const TERM_X: i32 = 112;
-const PRIORITY_X: i32 = 218;
-const ACTION_W: i32 = 100;
-
 const BG: Color = rgb(18, 20, 26);
 const HEADER_BG: Color = rgb(34, 40, 56);
 const COLHDR_BG: Color = rgb(28, 32, 44);
@@ -42,6 +34,7 @@ const KEY_R: u32 = 'r' as u32;
 struct State {
     procs: Vec<ProcInfo>,
     selected: usize,
+    scroll: usize,
     status: String,
 }
 
@@ -81,57 +74,191 @@ fn state_color(s: ProcState) -> Color {
     }
 }
 
-fn draw(fb: &mut Framebuffer, st: &State) {
-    fb.clear(BG);
-    fb.fill_rect(0, 0, W as i32, HEADER_H, HEADER_BG);
-    fb.text(
-        6,
-        5,
-        &format!("System Monitor — {} processes", st.procs.len()),
+struct Layout {
+    width: i32,
+    height: i32,
+    margin: i32,
+    line: i32,
+    action_y: i32,
+    action_h: i32,
+    action_w: i32,
+    status_y: i32,
+    top: i32,
+    row: i32,
+    compact: bool,
+    advance: f32,
+}
+impl Layout {
+    fn new(width: u32, height: u32, font: FontMetrics, dpr: f32) -> Self {
+        let margin = (font.font_px / 2).max(2) as i32;
+        let line = font.line_height.max(1) as i32;
+        let action_y = line + margin * 2;
+        let action_h = (line + margin * 2).max((44.0 * dpr).round() as i32);
+        let action_w = ((width as i32 - margin * 4) / 3).max(1);
+        let status_y = action_y + action_h + margin;
+        let compact = width as f32 / font.advance.max(1.0) < 64.0;
+        let top = status_y + line * 2 + margin;
+        let row = line * if compact { 2 } else { 1 } + margin * 2;
+        Self {
+            width: width as i32,
+            height: height as i32,
+            margin,
+            line,
+            action_y,
+            action_h,
+            action_w,
+            status_y,
+            top,
+            row,
+            compact,
+            advance: font.advance.max(1.0),
+        }
+    }
+    fn visible(&self) -> usize {
+        ((self.height - self.top).max(self.row) / self.row).max(1) as usize
+    }
+    fn action_at(&self, x: i32, y: i32) -> Option<Action> {
+        if !(self.action_y..self.action_y + self.action_h).contains(&y) {
+            return None;
+        }
+        for index in 0..3 {
+            let left = self.margin + index * (self.action_w + self.margin);
+            if (left..left + self.action_w).contains(&x) {
+                return Some(match index {
+                    0 => Action::Kill,
+                    1 => Action::Term,
+                    _ => Action::Renice,
+                });
+            }
+        }
+        None
+    }
+    fn row_at(&self, y: i32, scroll: usize) -> Option<usize> {
+        (y >= self.top && y < self.height).then(|| scroll + ((y - self.top) / self.row) as usize)
+    }
+    fn fit(&self, text: &str) -> String {
+        text.chars()
+            .take(
+                ((self.width - self.margin * 2).max(1) as f32 / self.advance)
+                    .floor()
+                    .max(1.0) as usize,
+            )
+            .collect()
+    }
+}
+fn draw(st: &State, layout: &Layout) -> DisplayList {
+    let mut list = DisplayList::new();
+    list.clear(BG);
+    list.fill_rect(0, 0, layout.width, layout.top, HEADER_BG);
+    list.text(
+        layout.margin,
+        layout.margin,
+        &layout.fit(&format!("Monitor · {} processes", st.procs.len())),
+        FontRole::Body,
         FG,
     );
-    for (x, label, color) in [
-        (KILL_X, "Kill [K]", rgb(120, 55, 62)),
-        (TERM_X, "Terminate [T]", rgb(105, 82, 48)),
-        (PRIORITY_X, "Raise priority [R]", rgb(48, 86, 112)),
+    for (i, label, color) in [
+        (0, "Kill [K]", rgb(120, 55, 62)),
+        (1, "Term [T]", rgb(105, 82, 48)),
+        (2, "Priority [R]", rgb(48, 86, 112)),
     ] {
-        fb.fill_rect(x, ACTION_Y, ACTION_W, ACTION_H, color);
-        fb.text(x + 5, ACTION_Y + 3, label, FG);
-    }
-    fb.text(6, 34, &st.status, DIM);
-
-    // Column header.
-    let cy = HEADER_H;
-    fb.fill_rect(0, cy, W as i32, ROW_H, COLHDR_BG);
-    fb.text(6, cy + 3, "  PID  PRI STAT      CPU   MEM(KB)  NAME", DIM);
-
-    let top = cy + ROW_H;
-    let visible = ((H as i32 - top) / ROW_H) as usize;
-    for screen in 0..visible {
-        let Some(p) = st.procs.get(screen) else { break };
-        let y = top + screen as i32 * ROW_H;
-        if screen == st.selected {
-            fb.fill_rect(0, y, W as i32, ROW_H, SEL_BG);
-        }
-        let row = format!(
-            "{:>5} {:>4} {:<6} {:>6} {:>8}  {}",
-            p.pid,
-            p.priority,
-            p.state.label(),
-            p.cpu_ticks,
-            p.mem_bytes / 1024,
-            p.name,
+        let x = layout.margin + i * (layout.action_w + layout.margin);
+        list.fill_rect(x, layout.action_y, layout.action_w, layout.action_h, color);
+        let columns = ((layout.action_w - layout.margin * 2).max(1) as f32 / layout.advance)
+            .floor()
+            .max(1.0) as usize;
+        list.text(
+            x + layout.margin,
+            layout.action_y + layout.margin,
+            &label.chars().take(columns).collect::<String>(),
+            FontRole::Body,
+            FG,
         );
-        // State-tinted dot, then the row text.
-        fb.fill_rect(
-            2,
-            y + 3,
-            GLYPH_W as i32,
-            GLYPH_H as i32,
+    }
+    list.text(
+        layout.margin,
+        layout.status_y,
+        &layout.fit(&st.status),
+        FontRole::Body,
+        DIM,
+    );
+    list.text(
+        layout.margin,
+        layout.status_y + layout.line,
+        if layout.compact {
+            "PID / process · CPU / memory"
+        } else {
+            "PID   PRI STATE   CPU   MEM(KB)  NAME"
+        },
+        FontRole::Body,
+        DIM,
+    );
+    for (screen, p) in st
+        .procs
+        .iter()
+        .skip(st.scroll)
+        .take(layout.visible())
+        .enumerate()
+    {
+        let y = layout.top + screen as i32 * layout.row;
+        list.fill_rect(
+            0,
+            y,
+            layout.width,
+            layout.row,
+            if st.scroll + screen == st.selected {
+                SEL_BG
+            } else {
+                COLHDR_BG
+            },
+        );
+        list.fill_rect(
+            layout.margin,
+            y + layout.margin,
+            (layout.margin / 2).max(2),
+            layout.line,
             state_color(p.state),
         );
-        fb.text(2 + GLYPH_W as i32 + 2, y + 3, &row, FG);
+        let x = layout.margin * 2;
+        if layout.compact {
+            list.text(
+                x,
+                y + layout.margin,
+                &layout.fit(&format!("{}  {}  {}", p.pid, p.name, p.state.label())),
+                FontRole::Body,
+                FG,
+            );
+            list.text(
+                x,
+                y + layout.margin + layout.line,
+                &layout.fit(&format!(
+                    "pri {} · cpu {} · {} KiB",
+                    p.priority,
+                    p.cpu_ticks,
+                    p.mem_bytes / 1024
+                )),
+                FontRole::Body,
+                FG,
+            );
+        } else {
+            list.text(
+                x,
+                y + layout.margin,
+                &layout.fit(&format!(
+                    "{:>4} {:>3} {:<6} {:>5} {:>7}  {}",
+                    p.pid,
+                    p.priority,
+                    p.state.label(),
+                    p.cpu_ticks,
+                    p.mem_bytes / 1024,
+                    p.name
+                )),
+                FontRole::Body,
+                FG,
+            );
+        }
     }
+    list
 }
 
 /// Act on the selected process. init (pid 1) is protected.
@@ -170,21 +297,6 @@ fn action_status(action: &str, pid: u32, errno: u16) -> String {
     }
 }
 
-fn action_at(x: i32, y: i32) -> Option<Action> {
-    if !(ACTION_Y..ACTION_Y + ACTION_H).contains(&y) {
-        return None;
-    }
-    if (KILL_X..KILL_X + ACTION_W).contains(&x) {
-        Some(Action::Kill)
-    } else if (TERM_X..TERM_X + ACTION_W).contains(&x) {
-        Some(Action::Term)
-    } else if (PRIORITY_X..PRIORITY_X + ACTION_W).contains(&x) {
-        Some(Action::Renice)
-    } else {
-        None
-    }
-}
-
 enum Action {
     Kill,
     Term,
@@ -196,42 +308,52 @@ fn main() {
         Ok(id) => id,
         Err(_) => std::process::exit(1),
     };
-    let mut fb = Framebuffer::new(W, H);
     let mut st = State {
         procs: Vec::new(),
         selected: 0,
-        status: "Click a row to select a process".to_string(),
+        scroll: 0,
+        status: "Select a process".into(),
     };
     st.refresh();
-    // Seed the cursor on a killable process (not the protected init) so the first
-    // k/t/r keypress acts on a real target.
     st.selected = st.first_killable();
-    draw(&mut fb, &st);
-    win_present(surface, fb.bytes());
-
-    let top = HEADER_H + ROW_H;
+    let (mut width, mut height, mut font_px, mut dpr) = (W, H, 14, 1.0);
+    let (mut body, mut heading) = (None, None);
     loop {
         let events = match win_read_input() {
             Ok(ev) => ev,
-            Err(_) => return, // no Input capability
+            Err(_) => return,
         };
-        // Refresh the table on each input batch so the view is live.
         st.refresh();
         for ev in &events {
+            if ev.kind == EV_FONT_METRICS {
+                let metrics = FontMetrics::from_wire(ev.mods, ev.x, ev.y, ev.key);
+                if ev.button == 0 {
+                    body = Some(metrics)
+                } else if ev.button == 1 {
+                    heading = Some(metrics)
+                }
+                continue;
+            }
+            if ev.kind == EV_VIEWPORT && ev.y > 0 && ev.key > 0 {
+                width = (ev.x as u32).clamp(1, 4096);
+                height = (ev.y as u32).clamp(1, 4096);
+                font_px = ev.key;
+                dpr = (ev.button as f32 / 100.0).max(1.0);
+                continue;
+            }
+            let Some(font) = body else { continue };
+            let layout = Layout::new(width, height, font, dpr);
             match ev.kind {
                 EV_POINTER_MOVE | EV_POINTER_DOWN => {
                     if ev.kind == EV_POINTER_DOWN {
-                        if let Some(action) = action_at(ev.x as i32, ev.y as i32) {
+                        if let Some(action) = layout.action_at(ev.x as i32, ev.y as i32) {
                             act(&mut st, action);
                             continue;
                         }
                     }
-                    let y = ev.y as i32;
-                    if y >= top {
-                        let row = ((y - top) / ROW_H) as usize;
-                        if row < st.procs.len() {
+                    if let Some(row) = layout.row_at(ev.y as i32, st.scroll) {
+                        if let Some(p) = st.procs.get(row) {
                             st.selected = row;
-                            let p = &st.procs[row];
                             st.status = format!("Selected PID {} ({})", p.pid, p.name);
                         }
                     }
@@ -247,9 +369,66 @@ fn main() {
                 _ => {}
             }
         }
-        // Reflect any process-control side effects immediately.
         st.refresh();
-        draw(&mut fb, &st);
-        win_present(surface, fb.bytes());
+        if let (Some(body), Some(_heading)) = (body, heading) {
+            if body.font_px != font_px {
+                continue;
+            }
+            let layout = Layout::new(width, height, body, dpr);
+            if st.selected < st.scroll {
+                st.scroll = st.selected
+            } else if st.selected >= st.scroll + layout.visible() {
+                st.scroll = st.selected + 1 - layout.visible()
+            }
+            let list = draw(&st, &layout);
+            win_render(
+                surface,
+                list.bytes(),
+                &FrameInfo {
+                    width,
+                    height,
+                    current: st.selected as u32 + 1,
+                    total: st.procs.len() as u32,
+                    font_px,
+                },
+            );
+        }
+    }
+}
+#[cfg(test)]
+mod responsive_tests {
+    use super::*;
+    #[test]
+    fn measured_controls_and_selected_rows_fit_resize() {
+        let font = FontMetrics {
+            font_px: 26,
+            advance: 15.6,
+            line_height: 37,
+            ascent: 26.0,
+        };
+        for width in [360, 780, 1800] {
+            let l = Layout::new(width, 700, font, 2.0);
+            assert!(l.action_h >= 88);
+            assert!(l.visible() >= 1);
+            assert!(matches!(
+                l.action_at(l.margin + l.action_w / 2, l.action_y + 10),
+                Some(Action::Kill)
+            ));
+            assert!(matches!(
+                l.action_at(
+                    l.margin + 2 * (l.action_w + l.margin) + l.action_w / 2,
+                    l.action_y + 10
+                ),
+                Some(Action::Renice)
+            ));
+            assert_eq!(l.row_at(l.top + l.row / 2, 3), Some(3));
+            assert!(
+                l.fit("a long status containing an actual selected PID")
+                    .chars()
+                    .count() as f32
+                    * l.advance
+                    <= width as f32
+            );
+        }
     }
 }

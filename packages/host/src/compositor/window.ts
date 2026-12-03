@@ -7,6 +7,7 @@
  * The window never decides z-order/focus itself — it asks the compositor via the
  * {@link WindowDelegate} so there is a single focus authority (FR-22).
  */
+import { windowFontPx } from "./typography.js";
 import { fitWindow } from "./geometry.js";
 import type { SurfaceKind, WinState, WindowDelegate, WindowOptions } from "./types.js";
 
@@ -22,6 +23,7 @@ export class Win {
   readonly root: HTMLDivElement;
   readonly content: HTMLDivElement;
 
+  private typographyObserver: ResizeObserver;
   private titleEl: HTMLSpanElement;
   private titleText: string;
   private state: WinState = "normal";
@@ -151,6 +153,10 @@ export class Win {
     this.root = root;
     this.content = content;
     this.applyGeom();
+    this.typographyObserver = new ResizeObserver(() => {
+      this.root.style.setProperty("--os-font-size", `${windowFontPx(content.clientWidth, content.clientHeight)}px`);
+    });
+    this.typographyObserver.observe(content);
 
     // Focus on any press; move on titlebar drag; maximize on titlebar dbl-click.
     root.addEventListener("pointerdown", () => this.delegate.requestFocus(this.id));
@@ -161,6 +167,10 @@ export class Win {
       if ((e.target as Element).closest("button")) return;
       this.toggleMaximize();
     });
+  }
+
+  dispose(): void {
+    this.typographyObserver.disconnect();
   }
 
   get title(): string {

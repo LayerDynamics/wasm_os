@@ -1,4 +1,5 @@
 import { test, expect, type Page, type Locator } from "@playwright/test";
+import { observeNativeText, clickPaintedText } from "./native-render";
 
 // system monitor — graphical System Monitor (FR-33 + FR-8). A real Rust canvas app: it
 // draws the live process table from proc_list and acts on the selected process
@@ -6,12 +7,6 @@ import { test, expect, type Page, type Locator } from "@playwright/test";
 // End to end: launch from the taskbar → its canvas window renders → click a
 // process row to select it → press `k` → the kernel reaps that process. Proven by
 // the target disappearing from the live process table.
-
-// Mirror of the app's layout constants (crates/apps/sysmon/src/main.rs).
-const W = 520;
-const H = 360;
-const HEADER_H = 48;
-const ROW_H = 14;
 
 type Proc = { pid: number; name: string; state: string };
 type Win = {
@@ -24,6 +19,7 @@ type Win = {
 };
 
 async function ready(page: Page): Promise<void> {
+  await observeNativeText(page);
   await page.goto("/");
   await page.waitForFunction(() => Boolean((window as unknown as { __wasmos?: unknown }).__wasmos), null, {
     timeout: 20_000,
@@ -61,15 +57,11 @@ test("System Monitor renders the process table and kills the selected process (F
   const idx = procs.findIndex((p) => p.pid === victim);
   expect(idx).toBeGreaterThanOrEqual(0);
 
-  // Row Y in canvas space → CSS space (the canvas is scaled to its window).
-  const rowTop = HEADER_H + ROW_H; // header band + column-header row
-  const canvasY = rowTop + idx * ROW_H + ROW_H / 2;
-  const cssX = box.x + box.width * 0.5;
-  const cssY = box.y + (canvasY / H) * box.height;
-
-  // Click the victim's row (focuses the monitor window + selects the row), then
-  // press `k` → the monitor sends SIGKILL to the selected process.
-  await page.mouse.click(cssX, cssY);
+  // Scroll selection normally so the victim is painted, then select it through
+  // its actual OS-rendered row. Central font/window metrics own the geometry.
+  for (let i = 0; i < 20; i++) await page.keyboard.press("ArrowUp");
+  for (let i = 0; i < idx; i++) await page.keyboard.press("ArrowDown");
+  await clickPaintedText(page, canvas, new RegExp(`^\\s*${victim}\\s`));
   await page.keyboard.press("k");
 
   // The kernel reaped the host-launched root victim: it leaves the live process table.
@@ -138,10 +130,10 @@ test("System Monitor manages a selected row through the visible KILL control", a
   const idx = procs.findIndex((p) => p.pid === victim);
   expect(idx).toBeGreaterThanOrEqual(0);
 
-  const rowTop = HEADER_H + ROW_H;
-  await page.mouse.click(box.x + box.width * 0.5, box.y + ((rowTop + idx * ROW_H + ROW_H / 2) / H) * box.height);
-  // The explicit Kill [K] control is the first 100px action button.
-  await page.mouse.click(box.x + ((6 + 50) / W) * box.width, box.y + ((17 + 6) / H) * box.height);
+  for (let i = 0; i < 20; i++) await page.keyboard.press("ArrowUp");
+  for (let i = 0; i < idx; i++) await page.keyboard.press("ArrowDown");
+  await clickPaintedText(page, canvas, new RegExp(`^\\s*${victim}\\s`));
+  await clickPaintedText(page, canvas, /^Kill \[K\]$/);
 
   await expect
     .poll(async () => (await listProcs(page)).find((p) => p.pid === victim)?.state ?? "gone", { timeout: 20_000 })

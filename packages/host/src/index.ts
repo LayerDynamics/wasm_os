@@ -1,3 +1,5 @@
+import { osFonts } from "./compositor/os-fonts.js";
+import { surfaceTypography } from "./compositor/typography.js";
 import { boot, type BootResult } from "./boot.js";
 import { isCrossOriginIsolated } from "./features.js";
 import { attachTerminal, type TerminalSession } from "./term/terminal.js";
@@ -151,6 +153,7 @@ export async function startDesktop(opts: StartOptions = {}): Promise<ReadyState>
         "window — not inside another app's in-app browser.",
     );
   }
+  await osFonts.ready();
   const result = await boot();
   // Capture full cold-load (navigation start → kernel ready) BEFORE the userland
   // spins up, so this stays comparable to kernel/VFS bootstrap/WASI process runtime.
@@ -285,10 +288,10 @@ export async function startDesktop(opts: StartOptions = {}): Promise<ReadyState>
   // Process-owned canvas surfaces (desktop compositor): a process calls win_surface → a canvas window
   // opens here (titled by the launching app) and its framebuffer is blitted on present.
   // Preview the guest's own Page x/y footer, never infer pagination in the host.
-  const welcomeProgress = new Map<number, HTMLCanvasElement>();
+  const welcomeProgress = new Map<number, HTMLOutputElement>();
   const surfaces = new SurfaceManager(
     compositor,
-    (canvas, pid) => inputRouter.bindCanvas(canvas, pid, { touchScroll: session.appForPid(pid) === "welcome" }),
+    (canvas, pid) => inputRouter.bindCanvas(canvas, pid, { touchScroll: canvas.classList.contains("wasmos-welcome-canvas") }),
     (pid, processName) => {
       const name = session.appForPid(pid);
       return (name && APP_LABELS[name]) || (processName && APP_LABELS[processName]) || `App (pid ${pid})`;
@@ -296,25 +299,38 @@ export async function startDesktop(opts: StartOptions = {}): Promise<ReadyState>
     (pid) => session.appForPid(pid) === "welcome", // the guide opens centered
     (pid) => (session.appForPid(pid) === "welcome" ? WELCOME_LINK_BAR_H : 0),
     (win, canvas, pid) => {
-      if (session.appForPid(pid) !== "welcome") return;
+      const viewport = canvas.parentElement!;
+      // Canonical layout belongs to the surface, including unnamed direct
+      // spawns. The kernel still enforces the process's Input capability.
+      {
+        let lastViewport = "";
+        const notifyViewport = () => {
+          const metrics = surfaceTypography(viewport.clientWidth, viewport.clientHeight, window.devicePixelRatio);
+          const key = `${metrics.width}:${metrics.height}:${metrics.fontPx}`;
+          if (key === lastViewport) return;
+          lastViewport = key;
+          inputRouter.sendTypography(pid,metrics,[osFonts.metrics(metrics.fontPx,0),osFonts.metrics(metrics.fontPx,1)]);
+        };
+        new ResizeObserver(notifyViewport).observe(viewport);
+      }
+      if (win.title !== "Welcome") return;
       win.content.classList.add("wasmos-content-welcome");
       canvas.classList.add("wasmos-welcome-canvas");
-      const viewport = canvas.parentElement!;
       viewport.classList.add("wasmos-welcome-viewport");
-      const resize = new ResizeObserver(() => inputRouter.sendViewport(pid, viewport.clientWidth));
-      resize.observe(viewport);
+      viewport.style.overflow = "hidden";
       const controls = document.createElement("nav");
       controls.className = "wasmos-welcome-controls";
       controls.setAttribute("aria-label", "Welcome pages");
-      const progress = document.createElement("canvas");
+      const progress = document.createElement("output");
       progress.className = "wasmos-welcome-count";
-      progress.width = 56;
-      progress.height = 8;
-      progress.setAttribute("aria-hidden", "true");
+      progress.setAttribute("aria-label", "Welcome page count");
+      progress.setAttribute("aria-live", "polite");
+      progress.style.fontFamily = `"${osFonts.family}", monospace`;
+      progress.style.width = "auto";
+      progress.style.height = "auto";
+      progress.style.lineHeight = "1.3";
       const progressLabel = document.createElement("span");
       progressLabel.className = "wasmos-welcome-progress";
-      progressLabel.setAttribute("role", "img");
-      progressLabel.setAttribute("aria-label", "Current page and total, rendered by the live Welcome guide");
       const pageLabel = document.createElement("span");
       pageLabel.textContent = "Page";
       progressLabel.append(pageLabel, progress);
@@ -347,21 +363,26 @@ export async function startDesktop(opts: StartOptions = {}): Promise<ReadyState>
       }
       win.content.appendChild(links);
     },
-    (pid, canvas) => {
+    (pid, canvas, frame) => {
       inputMetrics.markCanvasRendered(pid);
+      if (!frame) return;
       const progress = welcomeProgress.get(pid);
-      if (!progress) return;
-      // Welcome's footer reserves two digits each for page/total after "Page ".
-      // Copy the actual7glyph numeric field at2×, not a host pagination model.
-      // This follows keyboard/canvas/resize updates from the same rendered frame.
-      const ctx = progress.getContext("2d");
-      ctx?.clearRect(0, 0, progress.width, progress.height);
-      ctx?.drawImage(canvas, 58, canvas.height - 17, progress.width, progress.height,
-        0, 0, progress.width, progress.height);
+      if (frame.fontPx) {
+        const dpr = canvas.width / Math.max(1, canvas.parentElement!.clientWidth);
+        const cssPx = frame.fontPx / dpr;
+        canvas.dataset.cssFontPx = String(cssPx);
+        if (progress) progress.style.fontSize = `${cssPx}px`;
+      }
+      if (progress && frame.progress) {
+        progress.value = `${frame.progress.current} / ${frame.progress.total}`;
+        progress.dataset.current = String(frame.progress.current);
+        progress.dataset.total = String(frame.progress.total);
+      }
     },
   );
   control.onSurface((info) => surfaces.onSurface(info));
-  control.onPresent((id) => surfaces.onPresent(id));
+  control.onPresent((id, frame) => surfaces.onPresent(id, frame));
+  control.onRender((id,frame)=>surfaces.onRender(id,frame));
 
   control.onExit((pid) => {
     welcomeProgress.delete(pid);

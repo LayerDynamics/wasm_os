@@ -9,17 +9,14 @@
 mod interp;
 
 use interp::{global_env, run, Env};
-use wasmgfx::{rgb, Color, Framebuffer, GLYPH_H, GLYPH_W};
+use wasmgfx::{rgb, Color, DisplayList, FontMetrics, FontRole, Typography};
 use wasmos_sys::{
-    win_present, win_read_input, win_surface, EV_KEY_DOWN, KEY_BACKSPACE, KEY_DELETE, KEY_DOWN,
-    KEY_END, KEY_ENTER, KEY_HOME, KEY_LEFT, KEY_RIGHT, KEY_UP,
+    win_read_input, win_render, win_surface, FrameInfo, EV_FONT_METRICS, EV_KEY_DOWN, EV_VIEWPORT,
+    KEY_BACKSPACE, KEY_DELETE, KEY_DOWN, KEY_END, KEY_ENTER, KEY_HOME, KEY_LEFT, KEY_RIGHT, KEY_UP,
 };
 
 const W: u32 = 640;
 const H: u32 = 440;
-const TITLE_H: i32 = 16;
-const ROW_H: i32 = 10;
-const COLS: usize = (W as usize / GLYPH_W as usize) - 1; // text columns (1-char margin)
 
 const BG: Color = rgb(16, 18, 24);
 const TITLE_BG: Color = rgb(46, 34, 66);
@@ -56,22 +53,21 @@ impl Repl {
             hist_pos: None,
         };
         r.push(FG, "Lisp — a Scheme runtime in your browser.");
-        r.push(ECHO, "Try: (define (fib n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))");
+        r.push(
+            ECHO,
+            "Try: (define (fib n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))",
+        );
         r.push(ECHO, "then: (fib 20)");
         r.push(FG, "");
         r
     }
 
-    /// Push a (word-wrapped) console line.
+    /// Retain logical output; the current OS metrics determine wrapping at draw.
     fn push(&mut self, color: Color, text: &str) {
-        if text.is_empty() {
-            self.lines.push(Line { text: String::new(), color });
-            return;
-        }
-        let chars: Vec<char> = text.chars().collect();
-        for chunk in chars.chunks(COLS) {
-            self.lines.push(Line { text: chunk.iter().collect(), color });
-        }
+        self.lines.push(Line {
+            text: text.to_string(),
+            color,
+        });
     }
 
     /// Evaluate the current input line, appending the echo + result/output.
@@ -104,7 +100,12 @@ impl Repl {
     /// Save the session transcript to the VFS so a session is durable + inspectable
     /// (FR-30). Best-effort: silently skipped if the app lacks an FS grant.
     fn persist(&self) {
-        let transcript: String = self.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
+        let transcript: String = self
+            .lines
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
         let _ = std::fs::write("/home/.lisp-session.txt", transcript);
     }
 
@@ -166,34 +167,91 @@ impl Repl {
 
     /// Byte offset of the `n`th character in the input (for insert/remove).
     fn byte_at(&self, n: usize) -> usize {
-        self.input.char_indices().nth(n).map(|(i, _)| i).unwrap_or(self.input.len())
+        self.input
+            .char_indices()
+            .nth(n)
+            .map(|(i, _)| i)
+            .unwrap_or(self.input.len())
     }
 
-    fn draw(&self, fb: &mut Framebuffer) {
-        fb.clear(BG);
-        fb.fill_rect(0, 0, W as i32, TITLE_H, TITLE_BG);
-        fb.text(5, 4, "Lisp REPL", FG);
-
-        // The input line sits at the bottom; the console fills the space above it.
-        let input_y = H as i32 - ROW_H - 2;
-        let top = TITLE_H + 2;
-        let visible = ((input_y - top) / ROW_H) as usize;
-        let start = self.lines.len().saturating_sub(visible);
-        for (row, line) in self.lines[start..].iter().enumerate() {
-            fb.text(5, top + row as i32 * ROW_H, &line.text, line.color);
+    fn draw(&self, width: u32, height: u32, typography: &Typography) -> DisplayList {
+        let font = typography.body;
+        let margin = (font.font_px / 2).max(2) as i32;
+        let line_height = font.line_height.max(1) as i32;
+        let title = line_height + margin * 2;
+        let columns = typography.columns(width.saturating_sub((margin * 2) as u32), FontRole::Body);
+        let available =
+            ((height as i32 - title - margin).max(line_height) / line_height).max(1) as usize;
+        let input = format!("λ {}", self.input);
+        let input_rows = chunks(&input, columns);
+        let cursor = (self.cursor + 2) / columns;
+        let input_visible = input_rows.len().min((available / 2).max(1));
+        let input_start = cursor
+            .saturating_sub(input_visible - 1)
+            .min(input_rows.len().saturating_sub(input_visible));
+        let input_y = height as i32 - margin - input_visible as i32 * line_height;
+        let output_visible = ((input_y - title).max(0) / line_height) as usize;
+        let output: Vec<(String, Color)> = self
+            .lines
+            .iter()
+            .flat_map(|line| {
+                chunks(&line.text, columns)
+                    .into_iter()
+                    .map(|text| (text, line.color))
+            })
+            .collect();
+        let mut list = DisplayList::new();
+        list.clear(BG);
+        list.fill_rect(0, 0, width as i32, title, TITLE_BG);
+        list.text(margin, margin, "Lisp REPL", FontRole::Body, FG);
+        for (row, (text, color)) in output
+            .iter()
+            .skip(output.len().saturating_sub(output_visible))
+            .enumerate()
+        {
+            list.text(
+                margin,
+                title + row as i32 * line_height,
+                text,
+                FontRole::Body,
+                *color,
+            );
         }
-
-        // Prompt + current input + a block cursor.
-        fb.text(5, input_y, "\u{3bb}", PROMPT);
-        let base_x = 5 + (GLYPH_W as i32) + 2;
-        fb.text(base_x, input_y, &self.input, FG);
-        let cur_x = base_x + self.cursor as i32 * GLYPH_W as i32;
-        fb.fill_rect(cur_x, input_y, GLYPH_W as i32, GLYPH_H as i32, CURSOR);
-        // Redraw the character under the cursor (if any) so it stays legible.
-        if let Some(ch) = self.input.chars().nth(self.cursor) {
-            fb.text(cur_x, input_y, &ch.to_string(), BG);
+        for (row, text) in input_rows
+            .iter()
+            .skip(input_start)
+            .take(input_visible)
+            .enumerate()
+        {
+            list.text(
+                margin,
+                input_y + row as i32 * line_height,
+                text,
+                FontRole::Body,
+                PROMPT,
+            );
         }
+        let cx = margin + (((self.cursor + 2) % columns) as f32 * font.advance).round() as i32;
+        let cy = input_y + cursor.saturating_sub(input_start) as i32 * line_height;
+        list.fill_rect(cx, cy, font.advance.ceil() as i32, line_height, CURSOR);
+        if let Some(ch) = input.chars().nth(self.cursor + 2) {
+            list.text(cx, cy, &ch.to_string(), FontRole::Body, BG);
+        }
+        list
     }
+}
+/// Split without dropping indentation, spaces or Unicode scalar values.
+fn chunks(text: &str, columns: usize) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let columns = columns.max(1);
+    let mut output: Vec<String> = chars
+        .chunks(columns)
+        .map(|part| part.iter().collect())
+        .collect();
+    if chars.is_empty() || chars.len().is_multiple_of(columns) {
+        output.push(String::new());
+    }
+    output
 }
 
 fn main() {
@@ -201,26 +259,88 @@ fn main() {
         Ok(id) => id,
         Err(_) => std::process::exit(1),
     };
-    let mut fb = Framebuffer::new(W, H);
     let mut repl = Repl::new();
-    repl.draw(&mut fb);
-    win_present(surface, fb.bytes());
-
+    let (mut width, mut height, mut font_px) = (W, H, 14);
+    let (mut body, mut heading) = (None, None);
     loop {
         let events = match win_read_input() {
             Ok(ev) => ev,
-            Err(_) => return, // no Input capability
+            Err(_) => return,
         };
         let mut changed = false;
         for ev in &events {
-            if ev.kind == EV_KEY_DOWN {
+            if ev.kind == EV_FONT_METRICS {
+                let metrics = FontMetrics::from_wire(ev.mods, ev.x, ev.y, ev.key);
+                if ev.button == 0 {
+                    body = Some(metrics);
+                } else if ev.button == 1 {
+                    heading = Some(metrics);
+                }
+                changed = true;
+            } else if ev.kind == EV_VIEWPORT && ev.y > 0 && ev.key > 0 {
+                width = (ev.x as u32).clamp(1, 4096);
+                height = (ev.y as u32).clamp(1, 4096);
+                font_px = ev.key;
+                changed = true;
+            } else if ev.kind == EV_KEY_DOWN {
                 repl.key(ev.key);
                 changed = true;
             }
         }
-        if changed {
-            repl.draw(&mut fb);
-            win_present(surface, fb.bytes());
+        if let (Some(body), Some(heading)) = (body, heading) {
+            if changed && body.font_px == font_px {
+                let typography = Typography { body, heading };
+                let list = repl.draw(width, height, &typography);
+                win_render(
+                    surface,
+                    list.bytes(),
+                    &FrameInfo {
+                        width,
+                        height,
+                        current: 1,
+                        total: 1,
+                        font_px,
+                    },
+                );
+            }
         }
+    }
+}
+#[cfg(test)]
+mod responsive_tests {
+    use super::*;
+    #[test]
+    fn reflow_preserves_exact_logical_output_and_interpreter_state() {
+        let mut repl = Repl::new();
+        let source = "  long output with spaces and λ symbols";
+        repl.push(FG, source);
+        let original: Vec<_> = repl.lines.iter().map(|line| line.text.clone()).collect();
+        assert_eq!(chunks(source, 8).concat(), source);
+        assert!(chunks(source, 8).len() > chunks(source, 80).len());
+        run("(define kept 37)", &repl.env).unwrap();
+        let font = FontMetrics {
+            font_px: 13,
+            advance: 7.8,
+            line_height: 19,
+            ascent: 13.0,
+        };
+        let typography = Typography {
+            body: font,
+            heading: font,
+        };
+        repl.input = "(+ kept 5)".into();
+        repl.cursor = 3;
+        for width in [180, 390, 900] {
+            assert_eq!(&repl.draw(width, 300, &typography).bytes()[..4], b"WDR1");
+        }
+        assert_eq!(run("kept", &repl.env).unwrap().0.to_string(), "37");
+        assert_eq!((repl.input.as_str(), repl.cursor), ("(+ kept 5)", 3));
+        assert_eq!(
+            repl.lines
+                .iter()
+                .map(|line| line.text.clone())
+                .collect::<Vec<_>>(),
+            original
+        );
     }
 }

@@ -1,3 +1,4 @@
+import type { FrameInfo, RenderFrame } from "../surface-frame.js";
 /**
  * Kernel worker (kworker) — WASI process runtime.
  *
@@ -456,6 +457,7 @@ function instantiateProcess(pid: number, wasmBytes: ArrayBuffer | Uint8Array): v
       width?: number;
       height?: number;
       sab?: SharedArrayBuffer;
+      frame?: FrameInfo | RenderFrame;
       bytes?: number;
     };
     // process control and IPC ps/top: the worker reported its guest memory size.
@@ -467,15 +469,23 @@ function instantiateProcess(pid: number, wasmBytes: ArrayBuffer | Uint8Array): v
     // frame. Track ownership (surface_id -> pid) and relay to the main thread,
     // which drives the canvas window + blits the shared framebuffer.
     if (d.type === "surface" && d.surfaceId !== undefined) {
+      const owner = surfaceOwners.get(d.surfaceId);
+      if (owner !== undefined && owner !== pid) return;
       surfaceOwners.set(d.surfaceId, pid);
       const proc = requireControl().listProcs().find((entry) => entry.pid === pid);
       ctx.postMessage({ type: "surface", pid, name: proc?.name, surfaceId: d.surfaceId, width: d.width, height: d.height, sab: d.sab });
       return;
     }
+    if (d.type === "render") {
+      if (d.surfaceId !== undefined && surfaceOwners.get(d.surfaceId) === pid) {
+        ctx.postMessage({type:"render",surfaceId:d.surfaceId,frame:d.frame});
+      }
+      return;
+    }
     if (d.type === "present" && d.surfaceId !== undefined) {
       // Only the owning process may present its surface.
       if (surfaceOwners.get(d.surfaceId) === pid) {
-        ctx.postMessage({ type: "present", surfaceId: d.surfaceId });
+        ctx.postMessage({ type: "present", surfaceId: d.surfaceId, frame: d.frame });
       }
       return;
     }

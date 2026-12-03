@@ -314,12 +314,24 @@ export class InputRouter {
   }
 
   /** Welcome reflows inside its fixed framebuffer; other guests ignore kind 6. */
-  sendViewport(ownerPid: number, width: number): void {
-    this.deliver(ownerPid, encode(EV_VIEWPORT, Math.round(width), 0, 0, 0, 0));
+  sendViewport(ownerPid: number, width: number, height = 0, fontPx = 0, dpr = 1): void {
+    this.deliver(ownerPid, encode(EV_VIEWPORT, Math.round(width), Math.round(height), Math.round(dpr * 100), Math.round(fontPx), 0));
+  }
+
+  /** Canonical OS metrics and viewport are one ordered input batch. */
+  sendTypography(ownerPid:number,viewport:{width:number;height:number;fontPx:number;dpr:number},roles:Array<{fontPx:number;advance:number;lineHeight:number;ascent:number}>):void {
+    const events=roles.map((m,role)=>encode(7,Math.round(m.advance*64),Math.round(m.lineHeight*64),role,Math.round(m.ascent*64),Math.round(m.fontPx)));
+    events.push(encode(EV_VIEWPORT,viewport.width,viewport.height,Math.round(viewport.dpr*100),viewport.fontPx,0));
+    const bytes=new Uint8Array(events.length*INPUT_EVENT_SIZE);events.forEach((event,index)=>bytes.set(event,index*INPUT_EVENT_SIZE));
+    this.deliver(ownerPid,bytes);
   }
 
   /** Route pointer events on `canvas` to `ownerPid` (surface-local coordinates). */
   bindCanvas(canvas: HTMLCanvasElement, ownerPid: number, options: { touchScroll?: boolean } = {}): void {
+    // Interactive surfaces own the whole gesture. Otherwise the browser cancels
+    // a vertical Paint stroke as soon as it recognizes a scrolling gesture.
+    // Reading surfaces retain browser panning and use explicit navigation.
+    canvas.style.touchAction = options.touchScroll ? "pan-y" : "none";
     const local = (e: PointerEvent): { x: number; y: number } => {
       const r = canvas.getBoundingClientRect();
       return {
@@ -341,6 +353,7 @@ export class InputRouter {
       // Its explicit buttons send guest keys; mouse canvas input stays intact.
       if (options.touchScroll && e.pointerType === "touch") return;
       const { x, y } = local(e);
+      canvas.setPointerCapture(e.pointerId);
       this.deliver(ownerPid, encode(EV_POINTER_DOWN, x, y, e.button, 0, modBits(e)));
     });
     canvas.addEventListener("pointerup", (e) => {
@@ -350,6 +363,13 @@ export class InputRouter {
       if (options.touchScroll && e.pointerType === "touch") return;
       const { x, y } = local(e);
       this.deliver(ownerPid, encode(EV_POINTER_UP, x, y, e.button, 0, modBits(e)));
+      if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+    });
+    canvas.addEventListener("pointercancel", (e) => {
+      if (options.touchScroll && e.pointerType === "touch") return;
+      const { x, y } = local(e);
+      // End a gesture on interruption so a drawing app cannot stay in drag mode.
+      this.deliver(ownerPid, encode(EV_POINTER_UP, x, y, 0, 0, modBits(e)));
     });
   }
 }

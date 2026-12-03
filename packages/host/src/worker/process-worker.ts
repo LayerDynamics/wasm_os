@@ -14,6 +14,7 @@
 import { RingClient } from "../ring/guest.js";
 import { ProcExit } from "./wasi-shim.js";
 import { WasiRuntime } from "./wasi-runtime.js";
+import { SurfaceStore } from "./surface-store.js";
 
 interface SpawnMessage {
   wasmBytes: ArrayBuffer;
@@ -42,22 +43,14 @@ ctx.onmessage = async (ev: MessageEvent) => {
   // Desktop compositor surfaces: this worker owns each surface's framebuffer SAB and
   // relays surface/present notifications to the kworker (→ compositor). Pixels are
   // copied guest-memory → SAB here; they never enter the kernel ring.
-  const surfaces = new Map<number, Uint8Array>(); // surfaceId -> framebuffer SAB view
+  const surfaces = new SurfaceStore((message) => ctx.postMessage(message), pid);
   const runtime = new WasiRuntime({
     wasmBytes,
     ring,
     surfaces: {
-      onSurface(surfaceId: number, width: number, height: number): void {
-        const sab = new SharedArrayBuffer(width * height * 4);
-        surfaces.set(surfaceId, new Uint8Array(sab));
-        ctx.postMessage({ type: "surface", pid, surfaceId, width, height, sab });
-      },
-      onPresent(surfaceId: number, src: Uint8Array): void {
-        const view = surfaces.get(surfaceId);
-        if (!view) return;
-        view.set(src.subarray(0, view.length));
-        ctx.postMessage({ type: "present", pid, surfaceId });
-      },
+      onSurface: (surfaceId, width, height) => surfaces.create(surfaceId, width, height),
+      onPresent: (surfaceId, src, info) => surfaces.present(surfaceId, src, info),
+      onRender: (surfaceId, commands, info) => surfaces.render(surfaceId,commands,info),
     },
   });
   let sharedMemory = false;

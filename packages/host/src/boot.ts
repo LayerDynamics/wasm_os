@@ -1,3 +1,4 @@
+import type { FrameInfo, RenderFrame } from "./surface-frame.js";
 import { detectFeatures, type FeatureReport } from "./features.js";
 
 /** Cache-busting token for the stable-path build artifacts (workers + kernel ABI).
@@ -159,7 +160,8 @@ export interface AsyncKernelControl {
   /** A process created a compositor surface (desktop compositor) — open its canvas window. */
   onSurface(cb: (info: SurfaceInfo) => void): void;
   /** A process published a frame to `surfaceId` (desktop compositor) — blit it to the canvas. */
-  onPresent(cb: (surfaceId: number) => void): void;
+  onPresent(cb: (surfaceId: number, frame?: FrameInfo) => void): void;
+  onRender(cb: (surfaceId: number, frame: RenderFrame) => void): void;
   /** Kill a process (desktop compositor): close a window → reap its process. */
   kill(pid: number): Promise<void>;
   /** A process exited/trapped (desktop compositor) — close its windows (crash containment). */
@@ -191,7 +193,8 @@ export async function boot(): Promise<BootResult> {
 
   const outputListeners: Array<(pid: number, bytes: Uint8Array) => void> = [];
   const surfaceListeners: Array<(info: SurfaceInfo) => void> = [];
-  const presentListeners: Array<(surfaceId: number) => void> = [];
+  const presentListeners: Array<(surfaceId: number, frame?: FrameInfo) => void> = [];
+  const renderListeners: Array<(surfaceId:number,frame:RenderFrame)=>void> = [];
   const exitListeners: Array<(pid: number) => void> = [];
   const emulatorSerialListeners: Array<(pid: number, text: string) => void> = [];
   const termModeListeners: Array<(raw: boolean) => void> = [];
@@ -213,6 +216,7 @@ export async function boot(): Promise<BootResult> {
       sab?: SharedArrayBuffer;
       text?: string;
       raw?: boolean;
+      frame?: FrameInfo | RenderFrame;
     };
     // Streaming (non-RPC) messages: terminal output as processes write it.
     if (data.type === "output") {
@@ -232,8 +236,11 @@ export async function boot(): Promise<BootResult> {
       for (const cb of surfaceListeners) cb(info);
       return;
     }
+    if (data.type === "render" && data.surfaceId !== undefined && data.frame && "commands" in data.frame) {
+      for(const cb of renderListeners) cb(data.surfaceId,data.frame);return;
+    }
     if (data.type === "present" && data.surfaceId !== undefined) {
-      for (const cb of presentListeners) cb(data.surfaceId);
+      for (const cb of presentListeners) cb(data.surfaceId, data.frame);
       return;
     }
     if (data.type === "exit" && data.pid !== undefined) {
@@ -336,6 +343,7 @@ export async function boot(): Promise<BootResult> {
     onPresent: (cb) => {
       presentListeners.push(cb);
     },
+    onRender:(cb)=>{renderListeners.push(cb);},
     kill: (pid) => call("kill", { pid }),
     onExit: (cb) => {
       exitListeners.push(cb);

@@ -11,6 +11,7 @@
  * no generated stubs, no Component Model on the guest path.
  */
 import type { RingClient } from "../ring/guest.js";
+import type { FrameInfo } from "../surface-frame.js";
 import { OP, ERRNO, Reader, Writer } from "../ring/protocol.js";
 import { REQ_CAP, RESP_CAP } from "../ring/layout.js";
 
@@ -702,6 +703,7 @@ export function makeWasiImports(getMemory: () => WebAssembly.Memory, ring: RingC
 
 const OP_WIN_SURFACE = 0x23;
 const OP_WIN_PRESENT = 0x24;
+const OP_WIN_RENDER = 0x2D;
 
 /**
  * Host hooks for the desktop compositor surface path. Implemented by the process
@@ -712,7 +714,8 @@ export interface SurfaceHost {
   /** The kernel allocated `surfaceId`; allocate a `width*height*4` framebuffer. */
   onSurface(surfaceId: number, width: number, height: number): void;
   /** Copy the guest framebuffer `src` into the surface's SAB and signal a frame. */
-  onPresent(surfaceId: number, src: Uint8Array): void;
+  onPresent(surfaceId: number, src: Uint8Array, info?: FrameInfo): number | void;
+  onRender?(surfaceId: number, commands: Uint8Array, info: FrameInfo): number;
 }
 
 /**
@@ -736,13 +739,27 @@ export function makeKernelImports(
 
       // win_present: copy the guest framebuffer into the surface SAB + notify the
       // compositor. Never touches the kernel ring. Request: [0x24][id][ptr][len].
-      if (op === OP_WIN_PRESENT) {
-        const surfaceId = reqView.getUint32(1, true);
-        const ptr = reqView.getUint32(5, true);
-        const len = reqView.getUint32(9, true);
-        const src = new Uint8Array(getMemory().buffer, ptr, len);
-        surfaces.onPresent(surfaceId, src);
-        const ok = new Uint8Array([ERRNO.SUCCESS & 0xff, (ERRNO.SUCCESS >> 8) & 0xff]);
+      if (op === OP_WIN_PRESENT || op === OP_WIN_RENDER) {
+        let errno: number = ERRNO.INVAL;
+        if (req.length >= 13) {
+          const surfaceId = reqView.getUint32(1, true);
+          const ptr = reqView.getUint32(5, true);
+          const len = reqView.getUint32(9, true);
+          const memory = getMemory().buffer;
+          if (ptr <= memory.byteLength && len <= memory.byteLength - ptr && [13,21,29,33].includes(req.length) && (op !== OP_WIN_RENDER || (req.length === 33 && len <= 16*1024*1024))) {
+            const info: FrameInfo = {};
+            if (req.length >= 21) { info.width = reqView.getUint32(13, true); info.height = reqView.getUint32(17, true); }
+            if (req.length >= 29) {
+              const current = reqView.getUint32(21, true), total = reqView.getUint32(25, true);
+              if (current > 0 && total >= current) info.progress = { current, total };
+            }
+            if (req.length >= 33) info.fontPx = reqView.getUint32(29, true);
+            errno = op === OP_WIN_RENDER
+              ? (surfaces.onRender?.(surfaceId,new Uint8Array(memory,ptr,len),info) ?? ERRNO.NOSYS)
+              : (surfaces.onPresent(surfaceId,new Uint8Array(memory,ptr,len),info) ?? ERRNO.SUCCESS);
+          }
+        }
+        const ok = new Uint8Array([errno & 0xff, (errno >> 8) & 0xff]);
         new Uint8Array(getMemory().buffer).set(ok.subarray(0, Math.min(ok.length, respCap)), respPtr);
         return ok.length;
       }

@@ -1,11 +1,13 @@
 import { test, expect } from "@playwright/test";
+import { stabilizeCanvasReadback } from "./canvas-readback";
+test.beforeEach(async ({ page }) => stabilizeCanvasReadback(page));
 
 // Real touch input, guest framebuffer updates and shell execution; these are
 // browser-emulated phone checks, not a physical software-keyboard qualification.
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
 test("phone Welcome pages and terminal remain usable through rotation and a short viewport", async ({ page }) => {
-  await page.goto("/?welcomeOnLoad=1");
+  await page.goto("/apps/web/dist/index.html");
   await page.waitForFunction(() => window.__wasmos?.term.log().includes("wasmos:"), null, { timeout: 30_000 });
   const welcome = page.locator(".wasmos-window").filter({ has: page.locator(".wasmos-title", { hasText: "Welcome" }) });
   await expect(welcome).toBeVisible({ timeout: 15_000 });
@@ -32,7 +34,10 @@ test("phone Welcome pages and terminal remain usable through rotation and a shor
   }
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   await page.waitForTimeout(200);
-  await expect.poll(() => viewport.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  // Responsive guest pagination now fits its whole canvas to the body; a
+  // reading gesture must not navigate or reveal a clipped fixed-size bitmap.
+  expect(await viewport.evaluate((el) => el.scrollTop)).toBe(0);
+  expect(await canvas.evaluate((c: HTMLCanvasElement) => c.dataset.osRenderer)).toBe("central");
   expect(await hash()).toBe(first); // reading scroll must not turn the guest page
   await welcome.getByRole("button", { name: "Next", exact: true }).tap();
   await expect.poll(hash).not.toBe(first);

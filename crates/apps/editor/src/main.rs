@@ -5,19 +5,16 @@
 //! input (printable chars, Enter, Backspace, arrows), and saves with Ctrl+S. This
 //! is the file manager's `.txt` association target.
 
-use wasmgfx::{rgb, Color, Framebuffer};
+use wasmgfx::{rgb, Color, DisplayList, FontMetrics, FontRole, Typography};
 use wasmobj::wasi::{load_editable, save_editable, EditableDocument};
 use wasmos_sys::{
-    win_present, win_read_input, win_surface, EV_KEY_DOWN, KEY_BACKSPACE, KEY_DELETE, KEY_DOWN,
-    KEY_END, KEY_ENTER, KEY_HOME, KEY_LEFT, KEY_RIGHT, KEY_TAB, KEY_UP,
+    win_read_input, win_render, win_surface, FrameInfo, EV_FONT_METRICS, EV_KEY_DOWN, EV_VIEWPORT,
+    KEY_BACKSPACE, KEY_DELETE, KEY_DOWN, KEY_END, KEY_ENTER, KEY_HOME, KEY_LEFT, KEY_RIGHT,
+    KEY_TAB, KEY_UP,
 };
 
 const W: u32 = 540;
 const H: u32 = 360;
-const HEADER_H: i32 = 16;
-const LINE_H: i32 = 10;
-const CHAR_W: i32 = 8;
-const LEFT: i32 = 4;
 const MOD_CTRL: u8 = 2;
 
 const BG: Color = rgb(22, 25, 31);
@@ -151,35 +148,96 @@ impl Editor {
         }
     }
 
-    fn visible(&self) -> usize {
-        ((H as i32 - HEADER_H) / LINE_H) as usize
+    fn visual_rows(&self, columns: usize) -> Vec<(usize, usize, usize)> {
+        let columns = columns.max(1);
+        let mut rows = Vec::new();
+        for (line, text) in self.lines.iter().enumerate() {
+            for part in 0..=text.len() / columns {
+                let start = part * columns;
+                rows.push((line, start, (start + columns).min(text.len())));
+            }
+        }
+        rows
     }
 
-    fn keep_cursor_visible(&mut self) {
-        if self.row < self.scroll {
-            self.scroll = self.row;
-        } else if self.row >= self.scroll + self.visible() {
-            self.scroll = self.row + 1 - self.visible();
+    fn cursor_visual(&self, columns: usize) -> usize {
+        self.lines[..self.row]
+            .iter()
+            .map(|line| line.len() / columns.max(1) + 1)
+            .sum::<usize>()
+            + self.col / columns.max(1)
+    }
+
+    fn keep_cursor_visible(&mut self, layout: &Layout) {
+        let cursor = self.cursor_visual(layout.columns);
+        if cursor < self.scroll {
+            self.scroll = cursor;
+        } else if cursor >= self.scroll + layout.visible {
+            self.scroll = cursor + 1 - layout.visible;
         }
     }
 
-    fn draw(&self, fb: &mut Framebuffer) {
-        fb.clear(BG);
-        fb.fill_rect(0, 0, W as i32, HEADER_H, HEADER_BG);
-        let title = format!("{}{}", self.path, if self.modified { " *" } else { "" });
-        fb.text(LEFT, 4, &title, FG);
+    fn draw(&self, width: u32, height: u32, typography: &Typography) -> DisplayList {
+        let layout = Layout::new(width, height, typography.body);
+        let mut list = DisplayList::new();
+        list.clear(BG);
+        list.fill_rect(0, 0, width as i32, layout.header, HEADER_BG);
+        let title = format!("{}{}", if self.modified { "* " } else { "" }, self.path);
+        let title: String = title.chars().take(layout.columns).collect();
+        list.text(layout.margin, layout.margin, &title, FontRole::Body, FG);
+        let visual = self.visual_rows(layout.columns);
+        for (screen, &(row, start, end)) in visual
+            .iter()
+            .skip(self.scroll)
+            .take(layout.visible)
+            .enumerate()
+        {
+            let y = layout.header + screen as i32 * layout.line;
+            list.text(
+                layout.margin,
+                y,
+                &self.lines[row][start..end],
+                FontRole::Body,
+                FG,
+            );
+            if row == self.row && self.col / layout.columns == start / layout.columns {
+                let x = layout.margin
+                    + ((self.col - start) as f32 * typography.body.advance).round() as i32;
+                list.fill_rect(
+                    x,
+                    y,
+                    (typography.body.font_px / 12).max(1) as i32,
+                    layout.line,
+                    CARET,
+                );
+            }
+        }
+        list
+    }
+}
 
-        for screen in 0..self.visible() {
-            let li = self.scroll + screen;
-            if li >= self.lines.len() {
-                break;
-            }
-            let y = HEADER_H + screen as i32 * LINE_H;
-            fb.text(LEFT, y + 1, &self.lines[li], FG);
-            if li == self.row {
-                let cx = LEFT + self.col as i32 * CHAR_W;
-                fb.fill_rect(cx, y, 1, wasmgfx::GLYPH_H as i32, CARET);
-            }
+struct Layout {
+    margin: i32,
+    header: i32,
+    line: i32,
+    columns: usize,
+    visible: usize,
+}
+impl Layout {
+    fn new(width: u32, height: u32, font: FontMetrics) -> Self {
+        let margin = (font.font_px / 2).max(2) as i32;
+        let line = font.line_height.max(1) as i32;
+        let header = line + margin * 2;
+        let columns = ((width as i32 - margin * 2).max(1) as f32 / font.advance.max(1.0))
+            .floor()
+            .max(1.0) as usize;
+        let visible = ((height as i32 - header).max(line) / line).max(1) as usize;
+        Self {
+            margin,
+            header,
+            line,
+            columns,
+            visible,
         }
     }
 }
@@ -193,20 +251,32 @@ fn main() {
         Err(_) => std::process::exit(1),
     };
     let mut ed = Editor::load(path);
-    let mut fb = Framebuffer::new(W, H);
-    ed.draw(&mut fb);
-    win_present(surface, fb.bytes());
-
+    let (mut width, mut height, mut font_px) = (W, H, 14);
+    let (mut body, mut heading) = (None, None);
     loop {
         let events = match win_read_input() {
             Ok(ev) => ev,
             Err(_) => return,
         };
         for ev in &events {
+            if ev.kind == EV_FONT_METRICS {
+                let metrics = FontMetrics::from_wire(ev.mods, ev.x, ev.y, ev.key);
+                if ev.button == 0 {
+                    body = Some(metrics);
+                } else if ev.button == 1 {
+                    heading = Some(metrics);
+                }
+                continue;
+            }
+            if ev.kind == EV_VIEWPORT && ev.y > 0 && ev.key > 0 {
+                width = (ev.x as u32).clamp(1, 4096);
+                height = (ev.y as u32).clamp(1, 4096);
+                font_px = ev.key;
+                continue;
+            }
             if ev.kind != EV_KEY_DOWN {
                 continue;
             }
-            // Ctrl+S saves.
             if ev.key == 's' as u32 && ev.mods & MOD_CTRL != 0 {
                 ed.save();
                 continue;
@@ -231,8 +301,79 @@ fn main() {
                 _ => {}
             }
         }
-        ed.keep_cursor_visible();
-        ed.draw(&mut fb);
-        win_present(surface, fb.bytes());
+        if let (Some(body), Some(heading)) = (body, heading) {
+            if body.font_px != font_px {
+                continue;
+            }
+            let typography = Typography { body, heading };
+            let layout = Layout::new(width, height, body);
+            ed.keep_cursor_visible(&layout);
+            let list = ed.draw(width, height, &typography);
+            win_render(
+                surface,
+                list.bytes(),
+                &FrameInfo {
+                    width,
+                    height,
+                    current: ed.cursor_visual(layout.columns) as u32 + 1,
+                    total: ed.visual_rows(layout.columns).len() as u32,
+                    font_px,
+                },
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn editor() -> Editor {
+        Editor {
+            path: "/home/test.txt".into(),
+            lines: vec!["abcdefghijklmnop".into(), "second line".into()],
+            row: 0,
+            col: 16,
+            scroll: 0,
+            modified: true,
+            obj: None,
+        }
+    }
+    fn font() -> FontMetrics {
+        FontMetrics {
+            font_px: 14,
+            advance: 8.4,
+            line_height: 20,
+            ascent: 14.0,
+        }
+    }
+    #[test]
+    fn soft_wrap_preserves_document_and_caret_across_resize() {
+        let mut ed = editor();
+        let original = ed.lines.clone();
+        let narrow = Layout::new(80, 100, font());
+        let wide = Layout::new(600, 300, font());
+        assert!(ed.visual_rows(narrow.columns).len() > ed.visual_rows(wide.columns).len());
+        ed.keep_cursor_visible(&narrow);
+        ed.keep_cursor_visible(&wide);
+        assert_eq!(ed.lines, original);
+        assert_eq!((ed.row, ed.col), (0, 16));
+        assert!(ed.modified);
+        for columns in [1, 4, 8, 16, 80] {
+            let rows = ed.visual_rows(columns);
+            let (row, start, end) = rows[ed.cursor_visual(columns)];
+            assert_eq!(row, ed.row);
+            assert!(start <= ed.col && ed.col <= end);
+        }
+    }
+    #[test]
+    fn central_display_list_uses_metrics_and_safe_minimum_viewport() {
+        let typography = Typography {
+            body: font(),
+            heading: font(),
+        };
+        let layout = Layout::new(1, 1, font());
+        assert_eq!(layout.columns, 1);
+        assert_eq!(layout.visible, 1);
+        assert_eq!(&editor().draw(360, 300, &typography).bytes()[..4], b"WDR1");
     }
 }
