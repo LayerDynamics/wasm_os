@@ -39,6 +39,11 @@ jobs:
           echo "${GITHUB_WORKSPACE}/zig-x86_64-linux-${ZIG_VERSION}" >> "$GITHUB_PATH"
       - name: Verify Zig is on PATH
         run: zig version
+      - name: Install WABT (WAT guest compiler)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends wabt
+          wat2wasm --version
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
