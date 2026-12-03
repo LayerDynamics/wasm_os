@@ -4,10 +4,19 @@ on:
     branches: [main]
   pull_request:
 
+# Keep only the latest run for each branch/PR.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
 jobs:
   verify:
     # Playwright 1.60 supports Ubuntu 24.04; keep browser dependencies reproducible.
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -17,12 +26,50 @@ jobs:
       - name: Verify materialized VM assets
         run: node tools/check-vm-assets.mjs
       - uses: dtolnay/rust-toolchain@stable
+        id: rust
         with:
           # wasm32-unknown-unknown: the kernel component. wasm32-wasip1: guests.
           targets: wasm32-unknown-unknown, wasm32-wasip1
           components: clippy
-      - name: Install component tooling
-        run: cargo install cargo-component wasm-tools --locked
+      - name: Restore component compiler
+        id: component-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cargo/bin/cargo-component
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-component-0.21.1
+      - name: Install component compiler (cold cache only)
+        if: steps.component-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-component --version 0.21.1 --locked
+      # Save before tests so an unrelated test failure never recompiles this tool.
+      - name: Save component compiler
+        if: steps.component-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cargo/bin/cargo-component
+          key: ${{ steps.component-cache.outputs.cache-primary-key }}
+      - name: Install pinned wasm-tools release
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 2 --max-time 60 \
+            https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-x86_64-linux.tar.gz \
+            -o "$RUNNER_TEMP/wasm-tools.tar.gz"
+          echo "cd8f0476b2cf39b5ea938b1617cfd26b288323049ba623db111b49da718fd4a1  $RUNNER_TEMP/wasm-tools.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/wasm-tools.tar.gz" -C "$RUNNER_TEMP"
+          install "$RUNNER_TEMP/wasm-tools-1.264.0-x86_64-linux/wasm-tools" "$CARGO_HOME/bin/wasm-tools"
+          cargo component --version
+          wasm-tools --version
+      - name: Restore Rust build cache
+        id: rust-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-rust-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}-${{ hashFiles('**/*.rs', 'wit/**') }}
+          restore-keys: |
+            ${{ runner.os }}-rust-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}-
+
       - name: Install Zig (FR-14 polyglot guest)
         # Pinned stable release, fetched directly from the official archive with a
         # checksum pin. We do NOT use a setup-zig action: those resolve through
@@ -49,6 +96,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+          cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps chromium webkit
       - name: Build kernel + regenerate Binder bindings from wit/
@@ -79,11 +127,26 @@ jobs:
         run: npm run build:guests
       - name: Host tests
         run: npm run test:host
-      - name: E2E fast lane (kernel, userland, desktop, IPC, and Linux smoke checks)
-        run: npm run test:e2e
-      - name: Mobile cross-origin WebKit and storage checks
-        run: npm run test:e2e:webkit
-      - name: E2E slow lane (full RISC-V Linux boot and lifecycle checks)
-        # A separate lane (multi-second, multi-MB boots) so it can never flake the
-        # fast suite. Reuses the webServer the fast lane built.
-        run: npm run test:e2e:slow
+      - name: Save Rust build cache
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+      - name: Bundle browser entry points once
+        run: npm run bundle && npm run bundle:harness
+      - name: All browser lanes (Chromium, mobile WebKit, Linux VM)
+        timeout-minutes: 5
+        env:
+          WASMOS_E2E_PREBUILT: '1'
+        run: npx playwright test --project=fast --project=mobile-webkit --project=slow --workers=2 --max-failures=1
+      - name: Upload browser failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-failure-evidence
+          path: test-results/
+          retention-days: 7
