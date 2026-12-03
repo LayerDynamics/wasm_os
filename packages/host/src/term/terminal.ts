@@ -15,6 +15,7 @@
  * verbatim — arrows, Ctrl-keys and all — so the program reads keys one at a
  * time and owns the screen.
  */
+import { isBackspaceKey } from "../compositor/keyboard.js";
 import { OS_FONT_FAMILY, osFonts } from "../compositor/os-fonts.js";
 import { windowFontPx } from "../compositor/typography.js";
 import { Terminal } from "@xterm/xterm";
@@ -408,7 +409,7 @@ export function attachTerminal(
   // Send both through the same raw/cooked input path as ordinary xterm data.
   term.attachCustomKeyEventHandler(event => {
     if (event.type === "keydown" && !event.isComposing && event.keyCode !== 8 &&
-        (event.key === "Backspace" || event.code === "Backspace")) {
+        isBackspaceKey(event)) {
       event.preventDefault();
       handleInput((event.altKey ? "\x1b" : "") + (event.ctrlKey ? "\b" : "\x7f"));
       return false;

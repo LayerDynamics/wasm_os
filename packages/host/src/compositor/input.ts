@@ -1,3 +1,4 @@
+import { isBackspaceKey } from "./keyboard.js";
 /**
  * Input broker (L3 / desktop compositor, FR-25). Captures keyboard/mouse for the FOCUSED canvas
  * window and delivers fixed-size event records to that window's owning process
@@ -268,20 +269,93 @@ function modBits(e: { shiftKey: boolean; ctrlKey: boolean; altKey: boolean; meta
 }
 
 export class InputRouter {
+  private textInput = document.createElement("textarea");
+  private textOwner: number | undefined;
+  private composing = false;
+  private readonly inputSentinel = "\u200b";
+
+  /** One native keyboard/IME bridge, shared by all text-capable canvas apps. */
+  focusTextInput(ownerPid: number): void {
+    if (this.activeCanvasOwner() !== ownerPid) return;
+    if (this.textOwner !== ownerPid) {
+      this.textOwner = ownerPid;
+      this.composing = false;
+      this.resetTextInput();
+    }
+    this.textInput.focus({ preventScroll: true });
+  }
+
+  private resetTextInput(): void {
+    // A sentinel lets keyboards emit backward deletion even at an empty prompt.
+    this.textInput.value = this.inputSentinel;
+    this.textInput.setSelectionRange(1, 1);
+  }
+
+  private nativeKey(key: string): void {
+    if (this.textOwner === undefined || this.activeCanvasOwner() !== this.textOwner) return;
+    this.onKey(EV_KEY_DOWN, new KeyboardEvent("keydown", { key, cancelable: true }));
+    this.onKey(EV_KEY_UP, new KeyboardEvent("keyup", { key }));
+  }
+
+  private commitTextInput(): void {
+    if (this.composing) return;
+    const text = this.textInput.value.replace(this.inputSentinel, "");
+    this.resetTextInput();
+    for (const character of text.replace(/\r\n/g, "\n")) {
+      this.nativeKey(character === "\n" || character === "\r" ? "Enter" : character);
+    }
+  }
+
   constructor(
     private deliver: (pid: number, bytes: Uint8Array) => boolean | void | Promise<boolean | void>,
     /** Owning pid of the currently focused canvas window, or undefined. */
     private activeCanvasOwner: () => number | undefined,
     private metrics: InputMetrics = new InputMetrics(),
   ) {
+    const field = this.textInput;
+    field.className = "wasmos-app-text-input";
+    field.setAttribute("aria-label", "WASM_OS app text input");
+    field.setAttribute("autocapitalize", "off");
+    field.setAttribute("autocorrect", "off");
+    field.autocomplete = "off";
+    field.spellcheck = false;
+    field.tabIndex = -1;
+    document.body.appendChild(field);
+    this.resetTextInput();
+    field.addEventListener("compositionstart", () => { this.composing = true; });
+    field.addEventListener("compositionend", () => {
+      this.composing = false;
+      // Some engines commit with input after compositionend; reset makes either
+      // ordering deliver exactly once and prevents a delayed commit to another app.
+      setTimeout(() => this.commitTextInput(), 0);
+    });
+    field.addEventListener("beforeinput", event => {
+      if (event.isComposing || this.composing || !event.cancelable) return;
+      const key = event.inputType === "deleteContentBackward" ? "Backspace" :
+        /^(insertLineBreak|insertParagraph)$/.test(event.inputType) ? "Enter" : undefined;
+      if (!key) return;
+      event.preventDefault();
+      this.nativeKey(key);
+      this.resetTextInput();
+    });
+    field.addEventListener("input", rawEvent => {
+      const event = rawEvent as InputEvent;
+      if (event.isComposing || this.composing) return;
+      if (event.inputType === "deleteContentBackward") {
+        this.nativeKey("Backspace");
+        this.resetTextInput();
+      } else this.commitTextInput();
+    });
     window.addEventListener("keydown", (e) => this.onKey(EV_KEY_DOWN, e));
     window.addEventListener("keyup", (e) => this.onKey(EV_KEY_UP, e));
   }
 
   private onKey(kind: number, e: KeyboardEvent): void {
     const pid = this.activeCanvasOwner();
+    if (e.isComposing || (this.composing && e.target === this.textInput)) return;
     let key: number;
-    if (Array.from(e.key).length === 1) {
+    if (isBackspaceKey(e)) key = NAMED_KEYS.Backspace!;
+    else if (Array.from(e.key).length === 1) {
       key = e.key.codePointAt(0)!; // the actual character (layout + shift applied)
     } else {
       // Some browser/keyboard combinations expose the physical key reliably in
@@ -327,7 +401,7 @@ export class InputRouter {
   }
 
   /** Route pointer events on `canvas` to `ownerPid` (surface-local coordinates). */
-  bindCanvas(canvas: HTMLCanvasElement, ownerPid: number, options: { touchScroll?: boolean } = {}): void {
+  bindCanvas(canvas: HTMLCanvasElement, ownerPid: number, options: { touchScroll?: boolean; textInput?: boolean } = {}): void {
     // Interactive surfaces own the whole gesture. Otherwise the browser cancels
     // a vertical Paint stroke as soon as it recognizes a scrolling gesture.
     // Reading surfaces retain browser panning and use explicit navigation.
@@ -348,6 +422,7 @@ export class InputRouter {
       this.deliver(ownerPid, encode(EV_POINTER_MOVE, x, y, e.button, 0, modBits(e)));
     });
     canvas.addEventListener("pointerdown", (e) => {
+      if (options.textInput) e.preventDefault();
       // Welcome's touch body is a reading viewport. Turning a page on down
       // would act before the browser can recognize a pan and cancel the pointer.
       // Its explicit buttons send guest keys; mouse canvas input stays intact.
@@ -357,6 +432,8 @@ export class InputRouter {
       this.deliver(ownerPid, encode(EV_POINTER_DOWN, x, y, e.button, 0, modBits(e)));
     });
     canvas.addEventListener("pointerup", (e) => {
+      // Keep this in the user gesture so iOS/Android can open the native keyboard.
+      if (options.textInput) this.focusTextInput(ownerPid);
       // Welcome's touch body is a reading viewport. Turning a page on down
       // would act before the browser can recognize a pan and cancel the pointer.
       // Its explicit buttons send guest keys; mouse canvas input stays intact.

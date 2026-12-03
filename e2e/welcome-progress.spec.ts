@@ -53,7 +53,9 @@ for(const width of [360,390,1280]){
       await page.setViewportSize({width:width===360?320:360,height:500});
       await expect.poll(async()=>canvas.evaluate((c:HTMLCanvasElement)=>c.width===Math.round(c.parentElement!.clientWidth*devicePixelRatio)&&c.height===Math.round(c.parentElement!.clientHeight*devicePixelRatio))).toBe(true);
       const resized=await state(page);expect(resized.current).toBeGreaterThanOrEqual(1);expect(resized.current).toBeLessThanOrEqual(resized.total);
-      await expect(output).toHaveText(`${resized.current} / ${resized.total}`);
+      // Final font metrics can repaginate again. Compare the label and metadata
+      // from one browser snapshot, not a later label against a stale page total.
+      expect(resized.label).toBe(`${resized.current} / ${resized.total}`);
       const rect=await output.boundingBox();expect(rect!.x).toBeGreaterThanOrEqual(0);expect(rect!.x+rect!.width).toBeLessThanOrEqual(width===360?320:360);
     });
   });

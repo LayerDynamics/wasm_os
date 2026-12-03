@@ -12,7 +12,7 @@ export default defineConfig({
   // multi-MB). CI runs every lane against one prepared build and one server.
   projects: [
     { name: "fast", testIgnore: /emulator-.*\.spec\.ts/ },
-    { name: "mobile-webkit", testMatch: /(?:embedded-mobile|storage-fallback|terminal-backspace)\.spec\.ts/, use: { ...devices["iPhone 13"], browserName: "webkit" }, workers: 1 },
+    { name: "mobile-webkit", testMatch: /(?:embedded-mobile|storage-fallback|terminal-backspace|text-app-backspace)\.spec\.ts/, use: { ...devices["iPhone 13"], browserName: "webkit" }, workers: 1 },
     { name: "slow", testMatch: /emulator-.*\.spec\.ts/, timeout: 120_000 },
   ],
   webServer: {

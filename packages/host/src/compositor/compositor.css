@@ -336,3 +336,10 @@ canvas[data-os-renderer="central"] { image-rendering: auto; }
 @container os-window (max-height: 320px) {
   .wasmos-welcome-links { display: none; }
 }
+
+/* The visible surface stays canvas-rendered; this receives native keyboard/IME events. */
+.wasmos-app-text-input {
+  position: fixed; left: 0; top: 0; width: 1px; height: 1px;
+  padding: 0; border: 0; opacity: 0; pointer-events: none;
+  font: 16px/1 var(--os-font-family);
+}

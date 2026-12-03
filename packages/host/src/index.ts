@@ -291,7 +291,7 @@ export async function startDesktop(opts: StartOptions = {}): Promise<ReadyState>
   const welcomeProgress = new Map<number, HTMLOutputElement>();
   const surfaces = new SurfaceManager(
     compositor,
-    (canvas, pid) => inputRouter.bindCanvas(canvas, pid, { touchScroll: canvas.classList.contains("wasmos-welcome-canvas") }),
+    (canvas, pid) => inputRouter.bindCanvas(canvas, pid, { touchScroll: canvas.classList.contains("wasmos-welcome-canvas"), textInput: canvas.dataset.textInput === "true" }),
     (pid, processName) => {
       const name = session.appForPid(pid);
       return (name && APP_LABELS[name]) || (processName && APP_LABELS[processName]) || `App (pid ${pid})`;
@@ -300,6 +300,10 @@ export async function startDesktop(opts: StartOptions = {}): Promise<ReadyState>
     (pid) => (session.appForPid(pid) === "welcome" ? WELCOME_LINK_BAR_H : 0),
     (win, canvas, pid) => {
       const viewport = canvas.parentElement!;
+      if (["Editor", "Lisp", "Linux"].includes(win.title)) {
+        canvas.dataset.textInput = "true";
+        win.onActivate = () => inputRouter.focusTextInput(pid);
+      }
       // Canonical layout belongs to the surface, including unnamed direct
       // spawns. The kernel still enforces the process's Input capability.
       {
