@@ -1,7 +1,8 @@
 import { test, expect } from "@playwright/test";
 
 // Some WebKit/private contexts expose getDirectory but reject it. Simulate the
-// same unavailable root in BOTH realms so the old worker-side boot fails here.
+// unavailable root before boot. Assert the resulting storage choice so a build
+// that only checks API presence fails even if its worker can open OPFS.
 test("an exposed but unavailable OPFS uses durable IndexedDB across reload", async ({ page }) => {
   await page.addInitScript(() => {
     Object.defineProperty(navigator.storage, "getDirectory", {
@@ -9,14 +10,22 @@ test("an exposed but unavailable OPFS uses durable IndexedDB across reload", asy
       value: async () => { throw new DOMException("OPFS root unavailable", "UnknownError"); },
     });
   });
-  await page.route("**/dist/worker/kernel-worker.js*", async route => {
-    const response = await route.fetch();
-    const unavailable = `Object.defineProperty(navigator.storage, "getDirectory", {
-      value: async () => { throw new DOMException("OPFS root unavailable", "UnknownError"); }
-    });\n`;
-    await route.fulfill({ response, body: unavailable + await response.text() });
+  // Keep the real module worker response intact. The feature report chooses its
+  // backend; rewriting the worker response also tests browser-specific routing.
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => {
+    if (message.type() === "error") errors.push(message.text());
   });
-  const ready = async () => page.waitForFunction(() => window.__wasmos?.term.log().includes("wasmos:"));
+  const ready = async () => {
+    await expect.poll(async () => {
+      const status = await page.locator("#status").textContent();
+      if (status?.startsWith("boot failed:") || errors.length) {
+        throw new Error([status, ...errors].filter(Boolean).join("\n"));
+      }
+      return page.evaluate(() => Boolean(window.__wasmos?.term.log().includes("wasmos:")));
+    }, { message: "OS must reach its shell with the IndexedDB backend", timeout: 20_000 }).toBe(true);
+  };
   await page.goto("/");
   await ready();
   expect(await page.evaluate(() => window.__wasmos!.features.opfs)).toBe(false);
