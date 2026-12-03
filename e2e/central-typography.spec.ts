@@ -31,6 +31,11 @@ for(const dpr of [1,2]){
       await page.mouse.move(box.x+box.width/2,box.y+box.height-2);await page.mouse.down();await page.mouse.move(box.x+box.width/2,box.y+280-2,{steps:10});await page.mouse.up();
       await ready();await expect.poll(async()=>Number(await canvas.getAttribute("data-css-font-px"))).toBeLessThan(16);
       expect(Number(await canvas.getAttribute("data-css-font-px"))).toBeGreaterThanOrEqual(12);expect(await identity()).toEqual(first);
+      await expect(welcome.locator(".wasmos-welcome-links")).toBeHidden();
+      expect(await canvas.evaluate(c=>c.parentElement!.clientHeight)).toBeGreaterThanOrEqual(100);
+      for(const button of await welcome.locator(".wasmos-welcome-controls button").all()) {
+        expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      }
       await expect(progress).toHaveAccessibleName("Welcome page count");
       expect(await page.evaluate(()=>performance.getEntriesByType("resource").filter(e=>e.name.includes("JetBrainsMono-Regular.ttf")).length)).toBe(1);
       expect(await welcome.locator("canvas").count()).toBe(1);

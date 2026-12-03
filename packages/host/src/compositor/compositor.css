@@ -329,3 +329,10 @@ body[data-theme="light"] .wasmos-clock { color: #4a5160; }
 /* Central display lists draw at the actual backing resolution; browser scaling
  * must preserve antialiased font edges. Legacy pixel surfaces retain pixelated. */
 canvas[data-os-renderer="central"] { image-rendering: auto; }
+
+/* Short windows reserve their limited height for text and page navigation.
+ * External links remain available in normal windows and the portfolio shell. */
+.wasmos-window { container: os-window / size; }
+@container os-window (max-height: 320px) {
+  .wasmos-welcome-links { display: none; }
+}
