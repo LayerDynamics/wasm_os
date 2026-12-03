@@ -59,6 +59,7 @@ export function attachTerminal(
   // Use the same per-window font policy and canonical metrics as GUI apps.
   // Resizing changes presentation only; xterm retains its buffer and line state.
   let fitFrame = 0;
+  let resizeTerminal = (cols: number, rows: number) => term.resize(cols, rows);
   const fit = () => {
     cancelAnimationFrame(fitFrame);
     const width = element.clientWidth, height = element.clientHeight;
@@ -75,7 +76,7 @@ export function attachTerminal(
       const ch = screen?.clientHeight ? screen.clientHeight / term.rows : canonical.lineHeight;
       const cols = Math.max(2, Math.floor(element.clientWidth / cw));
       const rows = Math.max(1, Math.floor(element.clientHeight / ch));
-      if (cols !== term.cols || rows !== term.rows) term.resize(cols, rows);
+      if (cols !== term.cols || rows !== term.rows) resizeTerminal(cols, rows);
       element.dataset.osFontFamily = OS_FONT_FAMILY;
       element.dataset.cssFontPx = String(fontPx);
       element.dataset.columns = String(cols);
@@ -112,7 +113,9 @@ export function attachTerminal(
   let pendingEscape = "";
 
   const moveCursorLeft = (count: number) => {
-    if (count > 0) write(`\x1b[${count}D`);
+    // CSI D stops at column zero. Reverse-wrap BS follows the terminal's own
+    // soft-wrap boundaries, including a resize, without guessing screen rows.
+    if (count > 0) write("\x1b[?45h" + "\b".repeat(count) + "\x1b[?45l");
   };
 
   const moveCursorRight = (count: number) => {
@@ -124,7 +127,8 @@ export function attachTerminal(
   // new line, and moving back to the requested logical cursor position.
   const redrawLine = (nextLine: string, nextCursor: number) => {
     moveCursorLeft(cursor);
-    write("\x1b[K");
+    // The previous command may span several soft-wrapped rows.
+    write("\x1b[J");
     write(nextLine);
     moveCursorLeft([...nextLine].length - nextCursor);
     inputLine = nextLine;
@@ -352,7 +356,11 @@ export function attachTerminal(
   // only when Enter is pressed. This is what lets arrows, Home/End, Delete,
   // history, Ctrl editing keys, and paste behave like a normal terminal without
   // making the Rust shell implement a second line editor.
-  term.onData((data) => {
+  let resizingInput = false;
+  const deferredInput: string[] = [];
+  let nextSize: { cols: number; rows: number } | undefined;
+  const handleInput = (data: string) => {
+    if (resizingInput) { deferredInput.push(data); return; }
     const sample = metrics?.beginTerminal(data);
     if (rawMode) {
       // Pass through unchanged; the foreground program owns echo + rendering.
@@ -365,6 +373,53 @@ export function attachTerminal(
     }
     if (sample !== undefined) metrics?.deliveredByKernel(sample, true);
     processCookedInput(data);
+  };
+  term.onData(handleInput);
+
+  resizeTerminal = (cols, rows) => {
+    if (resizingInput) { nextSize = { cols, rows }; return; }
+    if (rawMode || !inputLine) { term.resize(cols, rows); return; }
+    // xterm intentionally leaves the cursor's wrapped line unreflowed. As the
+    // cooked line editor, erase it at the OLD width, then repaint at the new
+    // width. Serialize against pending writes and keys so a resize loses none.
+    resizingInput = true;
+    term.write("", () => {
+      moveCursorLeft(cursor);
+      write("\x1b[J");
+      term.write("", () => {
+        term.resize(cols, rows);
+        write(inputLine);
+        moveCursorLeft([...inputLine].length - cursor);
+        term.write("", () => {
+          resizingInput = false;
+          for (const data of deferredInput.splice(0)) handleInput(data);
+          if (nextSize) {
+            const size = nextSize;
+            nextSize = undefined;
+            resizeTerminal(size.cols, size.rows);
+          }
+        });
+      });
+    });
+  };
+
+  // xterm 5 uses legacy keyCode for Backspace. Some keyboard/browser paths
+  // expose only key/code, while virtual keyboards expose a deletion input event.
+  // Send both through the same raw/cooked input path as ordinary xterm data.
+  term.attachCustomKeyEventHandler(event => {
+    if (event.type === "keydown" && !event.isComposing && event.keyCode !== 8 &&
+        (event.key === "Backspace" || event.code === "Backspace")) {
+      event.preventDefault();
+      handleInput((event.altKey ? "\x1b" : "") + (event.ctrlKey ? "\b" : "\x7f"));
+      return false;
+    }
+    return true;
+  });
+  term.textarea?.addEventListener("beforeinput", event => {
+    if (event.inputType === "deleteContentBackward" && !event.isComposing) {
+      event.preventDefault();
+      handleInput("\x7f");
+    }
   });
 
   return {
