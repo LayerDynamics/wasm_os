@@ -5,7 +5,13 @@ import { test, expect } from "@playwright/test";
 // that only checks API presence fails even if its worker can open OPFS.
 test("an exposed but unavailable OPFS uses durable IndexedDB across reload", async ({ page }) => {
   await page.addInitScript(() => {
-    Object.defineProperty(navigator.storage, "getDirectory", {
+    // Linux WebKit may omit StorageManager entirely. This test deliberately
+    // advertises OPFS, then makes opening it fail, on every browser platform.
+    const storage = navigator.storage ?? {};
+    if (!navigator.storage) {
+      Object.defineProperty(navigator, "storage", { configurable: true, value: storage });
+    }
+    Object.defineProperty(storage, "getDirectory", {
       configurable: true,
       value: async () => { throw new DOMException("OPFS root unavailable", "UnknownError"); },
     });
